@@ -1,109 +1,60 @@
-import express from 'express'
-import { timingSafeEqual, createHash } from 'node:crypto'
-import { resolve } from 'node:path'
-import { validRequest } from '../shared/writing.ts'
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { z } from 'zod';
+import { generateDocument } from './ollama';
+import { DEFAULT_MODEL } from '../src/lib/config';
 
-import { createModelCatalog } from './models.ts'
-import { generateMarkdown, GenerationError } from './ollama.ts'
+const app = express();
+const port = Number(process.env.PORT || 3001);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const app = express()
-const preferredModels =
-  process.env.OLLAMA_MODELS?.split(',')
-    .map((s) => s.trim())
-    .filter(Boolean) || []
-const getCatalog = createModelCatalog(preferredModels)
-app.disable('x-powered-by')
+app.disable('x-powered-by');
+app.use(express.json({ limit: '2mb' }));
+
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok' })
-})
-const password = process.env.WORKSPACE_PASSWORD
-if (password) {
-  const digest = (s: string) => createHash('sha256').update(s).digest()
-  const expected = digest(
-    'Basic ' + Buffer.from('folio:' + password).toString('base64'),
-  )
-  app.use((req, res, next) => {
-    if (timingSafeEqual(expected, digest(req.get('authorization') || '')))
-      return next()
-    res
-      .set('WWW-Authenticate', 'Basic realm="Folio", charset="UTF-8"')
-      .status(401)
-      .send('Sign in to Folio.')
-  })
-}
-app.use('/api', express.json({ limit: '1mb' }), (_req, res, next) => {
-  res.set('Cache-Control', 'no-store')
-  next()
-})
-app.get('/api/config', async (_req, res) => {
-  res.json({
-    ...(await getCatalog()),
-    configured: !!process.env.OLLAMA_API_KEY,
-  })
-})
-app.post('/api/write', async (req, res) => {
-  const { models, nonWritingModels } = await getCatalog()
-  if (
-    !validRequest(req.body, models) ||
-    nonWritingModels.includes(req.body.model)
-  ) {
-    res
-      .status(400)
-      .json({ error: 'Check your brief, format, model and draft length.' })
-    return
+  res.json({ status: 'ok', model: process.env.OLLAMA_MODEL || DEFAULT_MODEL, configured: Boolean(process.env.OLLAMA_API_KEY) });
+});
+
+const generateSchema = z.object({
+  prompt: z.string().trim().min(3).max(20_000),
+  mode: z.enum(['create', 'refine']),
+  sourceDraft: z.string().max(100_000).optional(),
+  currentDocument: z.object({ title: z.string(), html: z.string(), css: z.string() }).optional(),
+  format: z.string().max(50),
+  style: z.string().max(50),
+  customStyle: z.string().max(3000).optional(),
+  pageLimit: z.number().int().min(1).max(30),
+  model: z.string().max(120).optional(),
+});
+
+app.post('/api/generate', async (req, res) => {
+  const parsed = generateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Please add a little more detail to your brief and check the document settings.' });
+    return;
   }
-  const key = req.get('x-ollama-key') || process.env.OLLAMA_API_KEY
-  if (!key) {
-    res
-      .status(503)
-      .json({ error: 'Connect an Ollama API key to generate a draft.' })
-    return
-  }
-  const controller = new AbortController()
-  res.on('close', () => controller.abort())
-  const signal = AbortSignal.any([
-    controller.signal,
-    AbortSignal.timeout(180000),
-  ])
   try {
-    const markdown = await generateMarkdown(req.body, key, signal)
-    res.json({ markdown })
+    const document = await generateDocument(parsed.data);
+    res.json(document);
   } catch (error) {
-    if (controller.signal.aborted) return
-    if (error instanceof GenerationError) {
-      res.status(error.status).json({ error: error.message })
-      return
-    }
-    res.status(signal.aborted ? 504 : 502).json({
-      error: signal.aborted
-        ? 'Generation timed out. Try a shorter brief.'
-        : 'Could not reach Ollama. Please try again.',
-    })
+    const message = error instanceof Error ? error.message : '';
+    const errors: Record<string, [number, string]> = {
+      OLLAMA_NOT_CONFIGURED: [503, 'AI generation is not configured yet. Add your OLLAMA_API_KEY to the environment.'],
+      OLLAMA_AUTH: [502, 'Ollama Cloud could not authenticate. Please check your API key.'],
+      OLLAMA_RATE_LIMIT: [429, 'The model is busy right now. Please wait a moment and try again.'],
+      OLLAMA_UNAVAILABLE: [502, 'Ollama Cloud is unavailable right now. Your work is saved—please try again shortly.'],
+    };
+    const [status, responseMessage] = errors[message] || [500, message || 'Something went wrong. Your work is safe; please try again.'];
+    res.status(status).json({ error: responseMessage });
   }
-})
-app.use('/api', (_req, res) => {
-  res.status(404).json({ error: 'Unknown API endpoint.' })
-})
-if (process.argv.includes('--dev')) {
-  const { createServer } = await import('vite')
-  const dev = await createServer({
-    server: { middlewareMode: true },
-    appType: 'spa',
-  })
-  app.use(dev.middlewares)
-} else {
-  app.use(express.static(resolve('dist')))
-  app.get('/', (_req, res) => {
-    res.sendFile(resolve('dist/index.html'))
-  })
+});
+
+if (process.env.NODE_ENV === 'production') {
+  const dist = path.resolve(__dirname, '../dist');
+  app.use(express.static(dist));
+  app.get('/{*path}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 }
-const port = Number(process.env.PORT || 3000)
-const host = process.env.HOST || '0.0.0.0'
-app.listen(port, host, (error?: Error) => {
-  if (error) {
-    console.error('Folio failed to start:', error.message)
-    process.exitCode = 1
-    return
-  }
-  console.log('Folio is ready on http://localhost:' + port)
-})
+
+app.listen(port, '0.0.0.0', () => console.log(`Forme server listening on http://localhost:${port}`));
