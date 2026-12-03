@@ -75,7 +75,6 @@ export async function generateDocument(input: GenerateRequest): Promise<Generate
         { role: 'user', content: buildPrompt(input) },
       ],
       response_format: { type: 'json_object' },
-      max_tokens: Math.min(16000, Math.max(3000, input.pageLimit * 1100)),
       temperature: 0.65,
       stream: false,
     }),
