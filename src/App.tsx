@@ -5,10 +5,13 @@ import { BriefPanel } from './components/BriefPanel';
 import { Editor } from './components/Editor';
 import { DEFAULT_MODEL, DEFAULT_PAGE_LIMIT, FORMATS } from './lib/config';
 import { sampleDocument } from './lib/sample';
+import { preparePrint } from './lib/print';
 import type { EditorView, GenerateResponse, WriterDocument, WritingMode } from './lib/types';
 
 const STORAGE_KEY = 'forme.documents.v1';
+const ACTIVE_KEY = 'forme.activeDocument';
 const MODEL_KEY = 'forme.model';
+const blankHtml = '<h1>Untitled document</h1><p><br></p>';
 const blankCss = `.document { font-family: Georgia, 'Times New Roman', serif; color: #292824; background: #fffefb; line-height: 1.7; }
 .document h1 { font-size: 2.6rem; line-height: 1.12; font-weight: 400; letter-spacing: -0.03em; margin: 0 0 1.5rem; }
 .document h2 { font-size: 1.4rem; margin-top: 2rem; }
@@ -28,36 +31,45 @@ function loadDocuments(): WriterDocument[] {
 
 function createDocument(format = 'general', title = 'Untitled document'): WriterDocument {
   const now = new Date().toISOString();
-  return { id: crypto.randomUUID(), title, html: '<h1>Untitled document</h1><p><br></p>', css: blankCss, format, style: 'editorial', brief: '', pageLimit: DEFAULT_PAGE_LIMIT, createdAt: now, updatedAt: now };
+  return { id: crypto.randomUUID(), title, html: blankHtml, css: blankCss, format, style: 'editorial', brief: '', pageLimit: DEFAULT_PAGE_LIMIT, createdAt: now, updatedAt: now };
+}
+
+function readPreference(key: string) {
+  try { return localStorage.getItem(key) || ''; }
+  catch { return ''; }
 }
 
 function plainText(html: string) {
-  const element = window.document.createElement('div');
+  const element = window.document.createElement('template');
   element.innerHTML = html;
-  return element.textContent || '';
+  element.content.querySelectorAll('script, style').forEach((node) => node.remove());
+  element.content.querySelectorAll('br').forEach((node) => node.replaceWith('\n'));
+  element.content.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td, th, div').forEach((node) => node.append('\n'));
+  return (element.content.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export default function App() {
   const [documents, setDocuments] = useState<WriterDocument[]>(loadDocuments);
-  const [activeId, setActiveId] = useState(() => loadDocuments()[0]?.id || 'welcome');
+  const [activeId, setActiveId] = useState(() => readPreference(ACTIVE_KEY) || documents[0].id);
   const [view, setView] = useState<EditorView>('write');
-  const [mode, setMode] = useState<WritingMode>('create');
-  const [prompt, setPrompt] = useState(sampleDocument.brief);
-  const [sourceDraft, setSourceDraft] = useState('');
-  const [showSource, setShowSource] = useState(false);
-  const [customStyle, setCustomStyle] = useState('');
-  const [generating, setGenerating] = useState(false);
+  const [showSource, setShowSource] = useState(() => Boolean(documents.find((document) => document.id === activeId)?.sourceDraft));
+  const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [saved, setSaved] = useState(true);
-  const [revision, setRevision] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [briefOpen, setBriefOpen] = useState(false);
   const [modal, setModal] = useState<'documents' | 'templates' | 'settings' | null>(null);
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
-  const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || DEFAULT_MODEL);
+  const [model, setModel] = useState(() => readPreference(MODEL_KEY));
+  const [serverModel, setServerModel] = useState(DEFAULT_MODEL);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeDocument = useMemo(() => documents.find((document) => document.id === activeId) || documents[0], [documents, activeId]);
+  const mode: WritingMode = activeDocument.mode ?? 'create';
+  const hasDocument = Boolean(activeDocument.html !== blankHtml && plainText(activeDocument.html));
+  const sourceDraft = activeDocument.sourceDraft ?? '';
+  const useSourceDraft = mode === 'refine' && (showSource || !hasDocument) && Boolean(sourceDraft.trim());
+  const canGenerate = activeDocument.brief.trim().length >= 3 && (mode === 'create' || hasDocument || useSourceDraft);
 
   const notify = useCallback((message: string, kind: 'success' | 'error' = 'success') => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -66,69 +78,83 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    setSaved(false);
-    const timeout = setTimeout(() => {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(documents)); setSaved(true); }
-      catch { setSaved(false); }
-    }, 550);
-    return () => clearTimeout(timeout);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(documents));
+      setSaved(true);
+    } catch { setSaved(false); }
   }, [documents]);
 
+  useEffect(() => {
+    try { localStorage.setItem(ACTIVE_KEY, activeDocument.id); }
+    catch { /* The document save indicator handles storage failures. */ }
+  }, [activeDocument.id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/api/health', { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((status) => {
+        if (typeof status?.model === 'string') setServerModel(status.model);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
   const updateDocument = useCallback((updates: Partial<WriterDocument>) => {
-    setDocuments((current) => current.map((document) => document.id === activeId ? { ...document, ...updates, updatedAt: new Date().toISOString() } : document));
-  }, [activeId]);
+    setDocuments((current) => current.map((document) => document.id === activeDocument.id ? { ...document, ...updates, updatedAt: new Date().toISOString() } : document));
+  }, [activeDocument.id]);
 
   const selectDocument = (id: string) => {
     const selected = documents.find((document) => document.id === id);
     if (!selected) return;
     setActiveId(id);
-    setPrompt(selected.brief);
+    setShowSource(Boolean(selected.sourceDraft));
     setView('write');
-    setRevision((value) => value + 1);
     setSidebarOpen(false);
     setModal(null);
   };
 
   const newDocument = (format = 'general', brief = '') => {
-    const document = createDocument(format);
+    const document = { ...createDocument(format), brief };
     setDocuments((current) => [document, ...current]);
     setActiveId(document.id);
-    setPrompt(brief);
-    setMode('create');
     setView('write');
-    setSourceDraft('');
-    setRevision((value) => value + 1);
+    setShowSource(false);
     setModal(null);
     setSidebarOpen(false);
-    if (brief) setTimeout(() => window.document.getElementById('writing-brief')?.focus(), 100);
+    if (brief) {
+      setBriefOpen(true);
+      requestAnimationFrame(() => window.document.getElementById('writing-brief')?.focus({ preventScroll: true }));
+    }
   };
 
   const generate = useCallback(async () => {
-    if (!activeDocument || prompt.trim().length < 3 || generating) return;
-    setGenerating(true);
+    if (!canGenerate || generatingId) return;
+    setGeneratingId(activeDocument.id);
     setBriefOpen(false);
+    setView('write');
     try {
       const response = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt, mode, sourceDraft: sourceDraft || undefined,
-          currentDocument: mode === 'refine' ? { title: activeDocument.title, html: activeDocument.html, css: activeDocument.css } : undefined,
-          format: activeDocument.format, style: activeDocument.style, customStyle: customStyle || undefined,
-          pageLimit: activeDocument.pageLimit, model: model.trim() || DEFAULT_MODEL,
+          prompt: activeDocument.brief, mode, sourceDraft: useSourceDraft ? sourceDraft : undefined,
+          currentDocument: mode === 'refine' && !useSourceDraft ? { title: activeDocument.title, html: activeDocument.html, css: activeDocument.css } : undefined,
+          format: activeDocument.format, style: activeDocument.style, customStyle: activeDocument.customStyle || undefined,
+          pageLimit: activeDocument.pageLimit, model: model || undefined,
         }),
       });
-      const data = await response.json() as GenerateResponse & { error?: string };
-      if (!response.ok) throw new Error(data.error || 'Unable to generate your document.');
-      updateDocument({ title: data.title, html: data.html, css: data.css, brief: prompt });
-      setRevision((value) => value + 1);
-      setView('write');
-      setSourceDraft('');
+      const data = await response.json().catch(() => null) as (GenerateResponse & { error?: string }) | null;
+      if (!response.ok || !data) throw new Error(data?.error || 'Unable to generate your document. Please try again.');
+      if (!data.title || !data.html || typeof data.css !== 'string') {
+        throw new Error('The writing service returned an incomplete document. Please try again.');
+      }
+      updateDocument({ title: data.title, html: data.html, css: data.css });
       notify(data.summary || 'Your new draft is ready.');
     } catch (error) {
       notify(error instanceof Error ? error.message : 'Something went wrong. Please try again.', 'error');
-    } finally { setGenerating(false); }
-  }, [activeDocument, prompt, mode, sourceDraft, customStyle, model, generating, updateDocument, notify]);
+    } finally { setGeneratingId(null); }
+  }, [activeDocument, canGenerate, generatingId, mode, sourceDraft, useSourceDraft, model, updateDocument, notify]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -141,24 +167,22 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [generate]);
 
-  const exportPdf = () => {
-    if (!activeDocument) return;
+  const exportPdf = async () => {
     setExportOpen(false);
-    const frame = window.document.createElement('iframe');
-    frame.setAttribute('aria-hidden', 'true');
-    frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;';
-    window.document.body.appendChild(frame);
-    const frameDocument = frame.contentDocument;
-    if (!frameDocument) return;
-    frameDocument.open();
-    frameDocument.write(`<!doctype html><html><head><title>${escapeHtml(activeDocument.title)}</title><style>@page{size:A4;margin:20mm}*{box-sizing:border-box}body{margin:0}.document{max-width:none!important}${activeDocument.css}</style></head><body><div class="document">${activeDocument.html}</div></body></html>`);
-    frameDocument.close();
-    setTimeout(() => {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-      setTimeout(() => frame.remove(), 1000);
-    }, 250);
-    notify('Print dialog opened — choose “Save as PDF” to export.');
+    try {
+      const frame = await preparePrint(activeDocument);
+      const printWindow = frame.contentWindow;
+      if (!printWindow) {
+        frame.remove();
+        throw new Error('Could not open the print view.');
+      }
+      printWindow.addEventListener('afterprint', () => frame.remove(), { once: true });
+      notify('Print dialog opened — choose “Save as PDF” to export.');
+      printWindow.focus();
+      printWindow.print();
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not open the print view.', 'error');
+    }
   };
 
   const exportHtml = () => {
@@ -190,14 +214,13 @@ export default function App() {
     if (activeId === id) selectDocument(remaining[0].id);
   };
 
-  if (!activeDocument) return null;
   const filteredDocuments = documents.filter((document) => document.title.toLowerCase().includes(search.toLowerCase()));
 
   return <div className="app-shell" onClick={() => exportOpen && setExportOpen(false)}>
     <Sidebar documents={documents} activeId={activeDocument.id} open={sidebarOpen} onSelect={selectDocument} onNew={() => newDocument()} onDocuments={() => setModal('documents')} onTemplates={() => setModal('templates')} onSettings={() => setModal('settings')} />
     {(sidebarOpen || briefOpen) && <button className="drawer-backdrop" aria-label="Close panel" onClick={() => { setSidebarOpen(false); setBriefOpen(false); }} />}
-    <Editor document={activeDocument} view={view} saved={saved} generating={generating} exportOpen={exportOpen} revision={revision} onView={setView} onChange={(html) => updateDocument({ html })} onCssChange={(css) => updateDocument({ css })} onTitleChange={(title) => updateDocument({ title })} onExportOpen={setExportOpen} onExportPdf={exportPdf} onExportHtml={exportHtml} onShare={() => void share()} onOpenBrief={() => setBriefOpen(true)} onMenu={() => setSidebarOpen(true)} />
-    <BriefPanel open={briefOpen} mode={mode} prompt={prompt} sourceDraft={sourceDraft} showSource={showSource} format={activeDocument.format} style={activeDocument.style} customStyle={customStyle} pageLimit={activeDocument.pageLimit} generating={generating} hasDocument={countWords(activeDocument.html) > 3} onClose={() => setBriefOpen(false)} onMode={setMode} onPrompt={setPrompt} onSourceDraft={setSourceDraft} onShowSource={setShowSource} onFormat={(format) => updateDocument({ format })} onStyle={(style) => updateDocument({ style })} onCustomStyle={setCustomStyle} onPageLimit={(pageLimit) => updateDocument({ pageLimit })} onGenerate={() => void generate()} />
+    <Editor document={activeDocument} view={view} saved={saved} generating={generatingId === activeDocument.id} exportOpen={exportOpen} onView={setView} onChange={(html) => updateDocument({ html })} onCssChange={(css) => updateDocument({ css })} onTitleChange={(title) => updateDocument({ title })} onExportOpen={setExportOpen} onExportPdf={exportPdf} onExportHtml={exportHtml} onShare={() => void share()} onOpenBrief={() => { setSidebarOpen(false); setBriefOpen(true); }} onMenu={() => { setBriefOpen(false); setSidebarOpen(true); }} />
+    <BriefPanel key={activeDocument.id} open={briefOpen} mode={mode} prompt={activeDocument.brief} sourceDraft={sourceDraft} showSource={showSource} format={activeDocument.format} style={activeDocument.style} customStyle={activeDocument.customStyle ?? ''} pageLimit={activeDocument.pageLimit} generating={Boolean(generatingId)} canGenerate={canGenerate} hasDocument={hasDocument} onClose={() => setBriefOpen(false)} onMode={(mode) => updateDocument({ mode })} onPrompt={(brief) => updateDocument({ brief })} onSourceDraft={(sourceDraft) => { setShowSource(true); updateDocument({ sourceDraft }); }} onShowSource={setShowSource} onFormat={(format) => updateDocument({ format })} onStyle={(style) => updateDocument({ style })} onCustomStyle={(customStyle) => updateDocument({ customStyle })} onPageLimit={(pageLimit) => updateDocument({ pageLimit })} onGenerate={() => void generate()} />
 
     {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}>
       <div className={`modal ${modal === 'templates' ? 'template-modal' : ''}`} role="dialog" aria-modal="true" aria-label={modal === 'documents' ? 'My documents' : modal === 'templates' ? 'Writing templates' : 'Preferences'}>
@@ -211,20 +234,28 @@ export default function App() {
           <p className="modal-intro">The same flexible studio, with a useful starting point for whatever you’re writing.</p>
           <div className="template-grid">{FORMATS.filter((format) => format.id !== 'general').map((format, index) => <button className="template-card" key={format.id} onClick={() => newDocument(format.id, templateBrief(format.id))}><span className={`template-art template-art--${index % 4}`}><i /><b>{format.id === 'cv' ? 'CV' : format.id === 'research' ? '∴' : 'Aa'}</b><em /><em /><em /></span><span className="template-card-copy"><strong>{format.name}</strong><small>{format.description}</small><span>Use template <ArrowRight size={13} /></span></span></button>)}</div>
         </>}
-        {modal === 'settings' && <div className="settings-content">
+        {modal === 'settings' && <form className="settings-content" onSubmit={(event) => {
+          event.preventDefault();
+          const preferredModel = String(new FormData(event.currentTarget).get('model') ?? '').trim();
+          try {
+            localStorage.setItem(MODEL_KEY, preferredModel);
+            setModel(preferredModel);
+            setModal(null);
+            notify('Model preference saved.');
+          } catch { notify('Could not save your model preference.', 'error'); }
+        }}>
           <div className="settings-icon"><Settings2 size={24} /></div>
-          <label htmlFor="model-name">Ollama Cloud model</label><p>Choose any model available to your Ollama Cloud account.</p>
-          <input id="model-name" value={model} onChange={(event) => setModel(event.target.value)} placeholder={DEFAULT_MODEL} />
+          <label htmlFor="model-name">Ollama Cloud model</label><p>Leave blank to use the server’s default model.</p>
+          <input id="model-name" name="model" defaultValue={model} placeholder={serverModel} maxLength={120} />
           <div className="settings-note"><strong>Your environment, your key.</strong><p>Add <code>OLLAMA_API_KEY</code> on the server. Your key is never sent to the browser or stored in a document.</p></div>
-          <button className="modal-primary" onClick={() => { localStorage.setItem(MODEL_KEY, model); setModal(null); notify('Model preference saved.'); }}><Check size={16} /> Save preferences</button>
-        </div>}
+          <button className="modal-primary"><Check size={16} /> Save preferences</button>
+        </form>}
       </div>
     </div>}
     {toast && <div className={`toast toast--${toast.kind}`} role="status">{toast.kind === 'success' ? <Check size={17} /> : <span>!</span>}<p>{toast.message}</p><button onClick={() => setToast(null)} aria-label="Dismiss"><X size={15} /></button></div>}
   </div>;
 }
 
-function countWords(html: string) { return plainText(html).trim().split(/\s+/).filter(Boolean).length; }
 function escapeHtml(value: string) { return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' })[character] || character); }
 function templateBrief(format: string) {
   const prompts: Record<string, string> = {

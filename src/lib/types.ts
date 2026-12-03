@@ -25,6 +25,9 @@ export interface WriterDocument {
   format: string;
   style: string;
   brief: string;
+  mode?: WritingMode;
+  sourceDraft?: string;
+  customStyle?: string;
   pageLimit: number;
   updatedAt: string;
   createdAt: string;

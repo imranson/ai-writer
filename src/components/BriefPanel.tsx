@@ -1,4 +1,5 @@
 import { ChevronDown, ChevronRight, FilePenLine, Info, Minus, Plus, Sparkles, WandSparkles, X } from 'lucide-react';
+import { useState } from 'react';
 import type { WritingMode } from '../lib/types';
 import { FORMATS, STYLES } from '../lib/config';
 
@@ -13,6 +14,7 @@ interface BriefPanelProps {
   customStyle: string;
   pageLimit: number;
   generating: boolean;
+  canGenerate: boolean;
   hasDocument: boolean;
   onClose: () => void;
   onMode: (mode: WritingMode) => void;
@@ -28,6 +30,7 @@ interface BriefPanelProps {
 
 export function BriefPanel(props: BriefPanelProps) {
   const { open, mode, prompt, sourceDraft, showSource, format, style, customStyle, pageLimit, generating, hasDocument } = props;
+  const [editingPageLimit, setEditingPageLimit] = useState<string | null>(null);
   return <aside className={`brief-panel ${open ? 'brief-panel--open' : ''}`}>
     <div className="brief-heading"><div><WandSparkles size={18} /><h2>Writing assistant</h2></div><button className="icon-button panel-close" onClick={props.onClose} aria-label="Close writing assistant"><X size={18} /></button></div>
     <div className="brief-scroll">
@@ -47,9 +50,9 @@ export function BriefPanel(props: BriefPanelProps) {
       </div>
 
       {mode === 'refine' && <div className="source-draft-section">
-        <button className="source-toggle" onClick={() => props.onShowSource(!showSource)}><ChevronRight size={14} className={showSource ? 'rotated' : ''} /> {hasDocument ? 'Use a different source draft' : 'Paste your draft'} <span>Optional</span></button>
-        {(showSource || !hasDocument) && <textarea className="source-textarea" value={sourceDraft} onChange={(event) => props.onSourceDraft(event.target.value)} placeholder="Paste the draft you’d like to improve here…" />}
-        {hasDocument && !showSource && <p className="current-source-note"><FilePenLine size={12} /> Your current document will be used as the draft.</p>}
+        {hasDocument && <button className="source-toggle" aria-expanded={showSource} onClick={() => props.onShowSource(!showSource)}><ChevronRight size={14} className={showSource ? 'rotated' : ''} /> Use a different source draft <span>Optional</span></button>}
+        {(showSource || !hasDocument) && <textarea className="source-textarea" aria-label="Source draft" value={sourceDraft} maxLength={100000} onChange={(event) => props.onSourceDraft(event.target.value)} placeholder="Paste the draft you’d like to improve here…" />}
+        {hasDocument && (!showSource || !sourceDraft.trim()) && <p className="current-source-note"><FilePenLine size={12} /> Your current document will be used as the draft.</p>}
       </div>}
 
       <div className="panel-divider" />
@@ -62,19 +65,27 @@ export function BriefPanel(props: BriefPanelProps) {
       <div className="field-group style-field">
         <div className="field-label"><label>Visual style</label><span className="label-hint">Make it yours</span></div>
         <div className="style-options">
-          {STYLES.map((item) => <button key={item.id} className={`style-option ${style === item.id ? 'selected' : ''}`} onClick={() => props.onStyle(item.id)} title={item.description}>
+          {STYLES.map((item) => <button key={item.id} className={`style-option ${style === item.id ? 'selected' : ''}`} onClick={() => props.onStyle(item.id)} title={item.description} aria-pressed={style === item.id}>
             <span className={`style-preview style-preview--${item.id}`} style={{ '--swatch': item.swatch } as React.CSSProperties}><i /><b>Aa</b><em /><em /></span>
             <span>{item.name}</span>
           </button>)}
         </div>
-        <input className="custom-style-input" value={customStyle} onChange={(event) => props.onCustomStyle(event.target.value)} placeholder="Add a colour, font, or design detail…" aria-label="Additional visual style instructions" />
+        <input className="custom-style-input" value={customStyle} maxLength={3000} onChange={(event) => props.onCustomStyle(event.target.value)} placeholder="Add a colour, font, or design detail…" aria-label="Additional visual style instructions" />
       </div>
 
       <div className="field-group page-limit-field">
         <div className="field-label"><label htmlFor="page-limit">Maximum pages</label><span className="label-hint">A4</span></div>
         <div className="page-limit-control">
           <button aria-label="Decrease page limit" disabled={pageLimit <= 1} onClick={() => props.onPageLimit(pageLimit - 1)}><Minus size={15} /></button>
-          <input id="page-limit" type="number" min="1" max="30" value={pageLimit} onChange={(event) => props.onPageLimit(Math.min(30, Math.max(1, Number(event.target.value))))} />
+          <input id="page-limit" type="number" min="1" max="30" value={editingPageLimit ?? pageLimit}
+            onChange={(event) => {
+              const { value, valueAsNumber } = event.currentTarget;
+              setEditingPageLimit(value);
+              if (Number.isFinite(valueAsNumber)) {
+                props.onPageLimit(Math.min(30, Math.max(1, Math.round(valueAsNumber))));
+              }
+            }}
+            onBlur={() => setEditingPageLimit(null)} />
           <span>pages</span>
           <button aria-label="Increase page limit" disabled={pageLimit >= 30} onClick={() => props.onPageLimit(pageLimit + 1)}><Plus size={15} /></button>
         </div>
@@ -82,7 +93,7 @@ export function BriefPanel(props: BriefPanelProps) {
       </div>
     </div>
     <div className="generate-section">
-      <button className="generate-button" onClick={props.onGenerate} disabled={generating || prompt.trim().length < 3}>
+      <button className="generate-button" onClick={props.onGenerate} disabled={generating || !props.canGenerate}>
         {generating ? <><span className="spinner" /> {mode === 'create' ? 'Writing your document…' : 'Refining your draft…'}</> : <><Sparkles size={17} /> {mode === 'create' ? 'Create document' : 'Refine document'} <kbd>⌘ ↵</kbd></>}
       </button>
       <p><span className="tiny-sparkle">✦</span> Thoughtfully written. Completely editable.</p>
