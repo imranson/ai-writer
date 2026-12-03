@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#173d30" />
+    <title>Folio · Writing studio</title>
+  </head>
+  <body>
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">ƒ</span>Folio
+      </div>
+      <span class="studio">Writing studio</span>
+      <div class="cloud">Ollama Cloud</div>
+    </header>
+    <main>
+      <section class="intro">
+        <h1>Writing workspace</h1>
+        <p>Shape a brief, refine your draft, and take it to print.</p>
+      </section>
+      <div class="workspace">
+        <section class="panel compose">
+          <header class="panel-head"><h2>Document brief</h2></header>
+          <form id="form">
+            <fieldset id="controls">
+              <div class="switch" aria-label="Writing mode">
+                <button type="button" id="create" aria-pressed="true">
+                  Write from scratch</button
+                ><button type="button" id="refine" aria-pressed="false">
+                  Refine draft
+                </button>
+              </div>
+              <label for="format">Document format</label
+              ><input
+                id="format"
+                list="formats"
+                value="Essay"
+                required
+                maxlength="150"
+              /><datalist id="formats">
+                <option>Essay</option>
+                <option>CV</option>
+                <option>Research paper</option>
+                <option>Project proposal</option>
+                <option>Cover letter</option>
+                <option>Report</option>
+              </datalist>
+              <div id="draft-section" hidden>
+                <label for="draft">Original draft</label
+                ><textarea
+                  id="draft"
+                  rows="6"
+                  placeholder="Paste your existing draft…"
+                  maxlength="100000"
+                ></textarea>
+              </div>
+              <label for="brief" id="brief-label">Writing brief</label
+              ><textarea
+                id="brief"
+                rows="5"
+                required
+                maxlength="12000"
+                placeholder="Describe your topic, audience, and what the document should achieve…"
+              ></textarea>
+              <div class="settings">
+                <label for="style">Visual style</label
+                ><input
+                  id="style"
+                  list="styles"
+                  value="Editorial"
+                  required
+                  maxlength="1000"
+                /><datalist id="styles">
+                  <option>Editorial</option>
+                  <option>Minimal</option>
+                  <option>Academic</option>
+                  <option>Modern professional</option>
+                </datalist>
+                <label for="pages">Maximum pages</label>
+                <div class="number">
+                  <button
+                    id="less"
+                    type="button"
+                    aria-label="Decrease maximum pages"
+                  >
+                    −</button
+                  ><input
+                    type="number"
+                    id="pages"
+                    value="2"
+                    min="1"
+                    max="20"
+                    required
+                  /><button
+                    id="more"
+                    type="button"
+                    aria-label="Increase maximum pages"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+              <button class="primary" id="generate">Generate document</button>
+            </fieldset>
+            <div class="model" id="model"></div>
+          </form>
+        </section>
+        <section class="panel preview">
+          <header class="panel-head">
+            <h2>Document preview</h2>
+            <span class="badge" id="kind">Style specimen</span>
+          </header>
+          <div class="tools">
+            <div class="views">
+              <button type="button" id="preview-tab" aria-pressed="true">
+                Preview</button
+              ><button type="button" id="source-tab" aria-pressed="false">
+                HTML / CSS
+              </button>
+            </div>
+            <a id="download" download="folio.pdf" href="/sample/document.pdf"
+              >Download PDF</a
+            >
+          </div>
+          <div class="canvas" id="canvas">
+            <img
+              id="sheet"
+              src="/sample/page.png"
+              alt="Printed page 1, The art of paying attention"
+            />
+          </div>
+          <div id="source-panel" hidden>
+            <label for="source">Document source</label
+            ><textarea id="source" spellcheck="false"></textarea
+            ><button id="apply" type="button">Render changes</button>
+          </div>
+          <footer class="pagebar">
+            <span>A4 &nbsp;·&nbsp; Portrait</span>
+            <div>
+              <button
+                type="button"
+                id="back"
+                aria-label="Previous page"
+                disabled
+              >
+                ‹</button
+              ><span id="count">1 / 1</span
+              ><button type="button" id="next" aria-label="Next page" disabled>
+                ›
+              </button>
+            </div>
+          </footer>
+        </section>
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+    <script type="module" src="/main.ts"></script>
+  </body>
+</html>

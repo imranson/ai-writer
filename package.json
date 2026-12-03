@@ -1,38 +1,25 @@
 {
-  "name": "forme-ai-writer",
+  "name": "folio-writing-studio",
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "engines": {
-    "node": ">=20"
-  },
   "scripts": {
-    "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite\"",
-    "build": "tsc -b && vite build",
-    "start": "NODE_ENV=production tsx server/index.ts",
-    "check": "tsc -b --pretty false",
-    "test": "vitest run"
+    "build": "tsc && vite build web --outDir ../out/web --emptyOutDir && node out/server/specimen.js",
+    "start": "node --env-file-if-exists=.env out/server/start.js",
+    "dev": "npm run build && npm start",
+    "test": "npm run build && tsx --test tests/*.test.ts"
   },
   "dependencies": {
-    "@vitejs/plugin-react": "^4.5.0",
-    "dotenv": "^18.0.10",
-    "express": "^5.1.0",
-    "lucide-react": "^0.468.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "sanitize-html": "^2.14.0",
-    "tsx": "^4.19.0",
-    "zod": "^4.6.7"
+    "express": "5.3.0",
+    "playwright": "1.65.2",
+    "sanitize-html": "2.18.2"
   },
   "devDependencies": {
-    "@types/express": "^5.0.1",
-    "@types/node": "^22.10.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "@types/sanitize-html": "^2.13.0",
-    "concurrently": "^9.1.0",
-    "typescript": "~5.7.2",
-    "vite": "^6.0.5",
-    "vitest": "^5.1.2"
+    "@types/express": "5.0.6",
+    "@types/node": "22.20.7",
+    "@types/sanitize-html": "2.16.2",
+    "tsx": "4.23.15",
+    "typescript": "5.7.3",
+    "vite": "6.4.6"
   }
 }

@@ -1,79 +1,38 @@
-# Forme — AI writing studio
+# Folio writing studio
 
-A general-purpose AI writing app built with React, TypeScript, Express, and Ollama Cloud. Every document uses the same flexible pipeline: a writing brief, a format, a visual style, and an optional page limit become editable semantic HTML and scoped CSS.
+Folio is a TypeScript writing workspace for creating documents from a brief or revising a supplied draft. Document format and visual style are free-text fields with suggestions. A CV, research paper, or custom format uses the same editor, model adapter, and print pipeline.
 
-## Features
+## Deploy on Railway
 
-- **Create or refine** — start from a brief, edit directly, paste a draft, or refine the current document.
-- **One adaptable architecture** — CVs, research papers, reports, essays, proposals, letters, and articles are data-driven format definitions, not separate interfaces.
-- **Editable HTML and CSS** — switch between the visual document and its source at any time.
-- **Visual direction** — reusable style presets plus free-form design instructions.
-- **Length controls** — set an A4 maximum page count (1–30 pages).
-- **PDF output** — open a clean print view and choose **Save as PDF**. HTML download is also included.
-- **Local workspace** — documents and model preferences persist in browser local storage.
-- **Safe server integration** — the Ollama API key remains server-side; generated markup is sanitised.
+1. Create a Railway service from the repository and select the branch containing this app.
+2. Set the service variable `OLLAMA_API_KEY`. The default model is `glm-5.3:cloud`. Set `OLLAMA_MODEL` to select a different Ollama Cloud model.
+3. Deploy from the repository root and generate a service domain. The included Dockerfile installs Chromium, fonts and Poppler. The service listens on Railway's `PORT` and exposes `/health`.
+
+The API key stays on the server. Anyone with access to the deployed editor can generate documents against that key. User documents live in the current browser tab. Download the PDF or copy the HTML/CSS source before leaving.
+
+[Railway Dockerfile deployments](https://docs.railway.com/builds/dockerfiles) · [Ollama Cloud model and direct API example](https://ollama.com/library/glm-5.3:cloud)
 
 ## Run locally
 
-Requirements: Node.js 20 or newer.
+Use Node.js 22.19 or newer, npm, and the Poppler command-line utilities. Install Poppler with `brew install poppler` on macOS or `apt-get install poppler-utils` on Debian. On Linux, add `--with-deps` to the Playwright install command below to install Chromium's system libraries.
 
-```bash
-npm install
-cp .env.example .env
-# Add your Ollama Cloud API key to .env
-npm run dev
-```
-
-Open `http://localhost:5173`. The Vite development server proxies `/api` to Express on port `3001`.
-
-Create an API key in your Ollama account, then configure:
-
-```env
-OLLAMA_API_KEY=your_key_here
-OLLAMA_MODEL=gemma4:31b
-# Optional; defaults to https://ollama.com
-OLLAMA_BASE_URL=https://ollama.com
-PORT=3001
-```
-
-You can change the model in **Preferences** without changing the document architecture. Available models depend on your Ollama account.
-
-## Production
-
-```bash
+```sh
+npm ci
+npx playwright install --only-shell chromium
 npm run build
 npm start
 ```
 
-Express serves the compiled Vite app and API from the same origin. The app listens on `0.0.0.0` and respects Railway's `PORT` variable.
+Set `OLLAMA_API_KEY` in the environment or in a local `.env` file using `.env.example` as a reference. Open http://localhost:3000. The specimen and manual source rendering work without a model key.
 
-## Deploy to Railway
+## Rendering and page limits
 
-1. Push this repository to GitHub and create a Railway project from it.
-2. Railway detects Node.js and uses the included `railway.json` Nixpacks configuration.
-3. Add `OLLAMA_API_KEY` as a Railway variable. Optionally set `OLLAMA_MODEL`.
-4. Deploy. Railway runs `npm run build`, then `npm start`.
-5. The health check is available at `/api/health`.
+The writer sends the brief, style, format, and optional draft to Ollama Cloud. The adapter requests semantic HTML with embedded print CSS. The source editor exposes the sanitized document for manual changes.
 
-No database or separate frontend service is required. Browser storage keeps drafts on the user's current device; connect a persistent database before adding accounts or cross-device sync.
+Playwright prints the source in headless Chromium. Poppler counts the PDF's pages and rasterizes each accepted page for the preview. Download PDF returns the bytes used to create those images. Rendering changes replaces the preview and download together. The limit is 1–20 A4 pages. An over-length generation gets one condensation attempt. If the result still exceeds the limit, the editor reports the measured count. A failed render preserves the last successful preview.
 
-## Project structure
+The application serves HTML with `Cache-Control: no-store`. Vite fingerprints JavaScript and CSS, and the server gives those files a one-year immutable cache lifetime.
 
-```text
-src/
-  components/       Shared sidebar, writing controls, and document editor
-  lib/config.ts     Data-driven formats and visual style registry
-  lib/types.ts      Shared API and document contracts
-  App.tsx           Workspace state, persistence, generation, and export
-server/
-  index.ts          Express API, validation, static hosting, health check
-  ollama.ts         Ollama Cloud request, prompting, and HTML/CSS cleanup
-```
+## Tests
 
-## Commands
-
-- `npm run dev` — run the client and API with hot reload
-- `npm run check` — TypeScript checks
-- `npm run build` — production client build
-- `npm start` — production server
-- `npm test` — run tests
+Run `npm test` after installing the local dependencies above. The suite builds the production frontend and specimen, checks the Ollama request contract with a test transport, and exercises the editor through a real HTTP server and headless browser. PDF tests independently rasterize the downloaded bytes and compare every preview page. The automated tests do not consume Ollama credits.
