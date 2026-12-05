@@ -33,7 +33,7 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
     }
     assert.equal(payload.messages.at(-1).content,'Edit applied')
     return Response.json({message:{role:'assistant',content:'Revision complete.'}})
-  },'fake')
+  },'fake',':memory:')
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close())
   const root='http://127.0.0.1:'+(server.address() as AddressInfo).port
   const profile=mkdtempSync(join(tmpdir(),'margin-chrome-'))
@@ -55,11 +55,14 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   async function js(expression:string){const r=await command('Runtime.evaluate',{expression,returnByValue:true},sessionId);if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description);return r.result.value}
   async function until(expr:string){for(let i=0;i<160;i++){if(await js(expr))return;await new Promise(r=>setTimeout(r,50))}throw Error('Timed out: '+expr)}
   await command('Page.navigate',{url:root},sessionId)
+  await until("document.querySelector('#toggle')")
+  await js("localStorage.setItem('margin-v1',JSON.stringify({doc:{html:'<p>Browser draft</p>',css:'p{}'},history:[{doc:{html:'First',css:''},label:'Earlier'}]}))")
+  await js("document.querySelector('#toggle').click(); const f=document.querySelector('form');f.elements.name.value='editor';f.elements.password.value='testing12345';f.elements.invite.value="+JSON.stringify(process.env.STUDIO_PASSWORD || '')+";f.requestSubmit()")
   await until("document.querySelector('iframe')?.contentDocument?.body?.innerText.includes('The art of noticing')")
   await until("document.querySelector('iframe').contentDocument.designMode==='on'")
   await js("const page=document.querySelector('iframe').contentDocument;const range=page.createRange();range.selectNodeContents(page.querySelector('h1'));page.getSelection().removeAllRanges();page.getSelection().addRange(range);page.body.focus()")
   await command('Input.insertText',{text:'Title from preview'},sessionId)
-  await until("JSON.parse(localStorage.getItem('margin-v1')).doc.html.includes('Title from preview')")
+  await until("document.querySelector('iframe').contentDocument.body.innerText.includes('Title from preview')")
   await js("document.querySelector('[data-tab=html]').click()")
   assert.ok(await js("source.value.includes('<h1>Title from preview</h1>')"))
   await js("document.querySelector('#undo').click()")
@@ -79,6 +82,7 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   assert.ok(await js("source.value.includes('A revised title') && source.value.includes('Human addition')"))
   await js("document.querySelector('#undo').click()")
   assert.ok(await js("source.value.includes('The art of noticing') && source.value.includes('Human addition')"))
+  await until("document.querySelector('#save').textContent==='Saved'")
   await js("location.reload()")
   await until("document.querySelector('iframe')?.contentDocument?.body?.innerText.includes('Human addition')")
   assert.ok(await js("performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).length===4 && performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).every(e=>e.transferSize===0)"))
@@ -88,4 +92,30 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   await until("document.querySelector('iframe[title=\"Print document\"]')?.srcdoc.includes('h1{color:red}')")
   await js("document.querySelector('#undo').click()")
   assert.ok(await js("!source.value.includes('h1{color:red}')"))
+  await js("document.querySelector('#toggle-chat').click()")
+  assert.ok(await js("document.querySelector('#chat').hidden"))
+  await js("window.prompt=()=> 'Second draft';document.querySelector('#new').click()")
+  await until("document.querySelector('#documents').selectedOptions[0]?.textContent==='Second draft'")
+  assert.ok(await js("!source.value.includes('color:red') && document.querySelector('#undo').disabled"))
+  await js("const select=document.querySelector('#documents');select.selectedIndex=0;select.dispatchEvent(new Event('change'))")
+  await until("source.value.includes('.kicker')")
+  await js("document.querySelector('#logout').click()")
+  await until("document.querySelector('#toggle')")
+  await js("const f=document.querySelector('form');f.elements.name.value='editor';f.elements.password.value='testing12345';f.requestSubmit()")
+  await until("document.querySelector('#documents')?.options.length===2")
+
+  await js("document.querySelector('#import').click()")
+  await until("document.querySelector('iframe').contentDocument.body.innerText.includes('Browser draft')")
+  assert.ok(await js("!localStorage.getItem('margin-v1') && !document.querySelector('#undo').disabled"))
+  await js("window.prompt=()=> 'Recovered writing';document.querySelector('#rename').click()")
+  await until("document.querySelector('#documents').selectedOptions[0]?.textContent==='Recovered writing'")
+  for(const width of [1280,375]){
+    await command('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:false},sessionId)
+    assert.ok(await js("document.documentElement.scrollWidth<=innerWidth"))
+    const area=await js("document.querySelector('iframe').clientWidth*document.querySelector('iframe').clientHeight")
+    await js("document.querySelector('#toggle-chat').click()")
+    assert.ok(await js("document.querySelector('iframe').clientWidth*document.querySelector('iframe').clientHeight")>area)
+    await js("document.querySelector('#toggle-chat').click()")
+  }
+
 })

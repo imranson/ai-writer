@@ -31,11 +31,13 @@ test('agent receives time, source, configured model and four tools',()=>{
 })
 test('HTTP shell, fingerprinted module graph and Ollama integration',async t=>{
   const calls:any[]=[]
-  const server=app(async(url,init)=>{calls.push({url,init});return Response.json({ok:true})},'test-key')
+  const server=app(async(url,init)=>{calls.push({url,init});return Response.json({ok:true})},'test-key',':memory:')
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>server.close())
   const root='http://127.0.0.1:'+(server.address() as AddressInfo).port
-  const r=await fetch(root),html=await r.text()
+  const register=await fetch(root+'/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'writer',password:'testing12345',invite:process.env.STUDIO_PASSWORD})})
+  const cookie=register.headers.get('set-cookie')!.split(';')[0]
+  const r=await fetch(root,{headers:{cookie}}),html=await r.text()
   assert.equal(r.headers.get('cache-control'),'no-store')
   const assets=[...html.matchAll(/(?:href|src)="(\/assets\/[^"]+)"/g)].map(m=>m[1])
   assert.equal(assets.length,2)
@@ -45,10 +47,42 @@ test('HTTP shell, fingerprinted module graph and Ollama integration',async t=>{
   }
   assert.equal((await fetch(root+'/health')).status,200)
   for(const [name,data] of [['chat',{doc,messages:[]}],['web_search',{query:'writing'}],['web_fetch',{url:'https://example.org'}]] as const){
-    const r=await fetch(root+'/api/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+    const r=await fetch(root+'/api/'+name,{method:'POST',headers:{cookie,'Content-Type':'application/json'},body:JSON.stringify(data)})
     assert.deepEqual(await r.json(),{ok:true});const call=calls.at(-1)
     assert.equal(call.url,'https://ollama.com/api/'+name);assert.equal(call.init.headers.Authorization,'Bearer test-key')
     const body=JSON.parse(call.init.body)
     if(name==='chat'){assert.equal(body.model,model);assert.match(body.messages[0].content,/Current UTC time/)}else assert.deepEqual(body,data)
   }
+})
+
+test('accounts isolate documents, reject stale saves and revoke sessions',async t=>{
+  const server=app(fetch,undefined,':memory:')
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const root='http://127.0.0.1:'+(server.address() as AddressInfo).port+'/api/'
+  const request=(path:string,cookie='',data?:object,method=data?'POST':'GET')=>fetch(root+path,{method,headers:{cookie,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined})
+  const account=(name:string)=>({name,password:'testing12345',invite:process.env.STUDIO_PASSWORD})
+  const register=async(name:string)=>{
+    const res=await request('register','',account(name))
+    assert.equal(res.status,200)
+    assert.match(res.headers.get('set-cookie')!,/HttpOnly/)
+    return res.headers.get('set-cookie')!.split(';')[0]
+  }
+  const first=await register('first'), second=await register('second')
+  assert.equal((await request('documents')).status,401)
+  assert.equal((await request('chat','',{messages:[],doc})).status,401)
+  assert.equal((await request('login','',{name:'first',password:'wrongpassword'})).status,401)
+  const draft={title:'Draft',doc,history:[]}
+  const created=await (await request('documents',first,draft)).json()
+  const path='documents/'+created.id
+  assert.deepEqual((await (await request('documents',second)).json()).documents,[])
+  assert.equal((await request(path,second)).status,404)
+  assert.equal((await request(path,second,{...draft,version:1},'PUT')).status,404)
+  assert.equal((await request(path,first,{...draft,title:'Changed',version:1},'PUT')).status,200)
+  assert.equal((await request(path,first,{...draft,version:1},'PUT')).status,409)
+  assert.equal((await (await request(path,first)).json()).title,'Changed')
+  await request('logout',first,{})
+  assert.equal((await request(path,first)).status,401)
+  const login=await request('login','',account('first'))
+  assert.equal((await request(path,login.headers.get('set-cookie')!.split(';')[0])).status,200)
 })
