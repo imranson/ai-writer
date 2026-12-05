@@ -31,6 +31,6 @@ if (values.list) {
     results.push({id: task.id, ...result, elapsedMs: Math.round(performance.now() - start)})
   }
   const passed = results.filter(r => r.status === 'pass').length
-  console.log(JSON.stringify({model, harness: values.harness || 'studio', passed, total: cases.length, results}, null, 2))
+  console.log(JSON.stringify({suiteVersion: 2, model, harness: values.harness || 'studio', passed, total: cases.length, results}, null, 2))
   if (passed !== cases.length) process.exitCode = 1
 }
