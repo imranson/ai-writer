@@ -14,7 +14,7 @@ html:`<article>
   <p>Writing begins in that second look. Choose one small detail and stay with it a little longer.</p>
 </article>`,
 css:`body { margin: 0; color: #262c29; font: 17px/1.65 Georgia, serif; }
-article { max-width: 660px; margin: auto; padding: clamp(22px, 6vw, 58px); }
+article { max-width: 900px; margin: auto; padding: clamp(16px, 3vw, 32px); }
 .art { height: 96px; background: #e5eafa; position: relative; overflow: hidden; }
 .art i { position: absolute; border-radius: 50%; background: #f4ad61; width: 52px; height: 52px; left: 65%; top: 12px; }
 .art b, .art em { position: absolute; width: 105%; height: 135%; background: repeating-linear-gradient(165deg,#526ec2 0 2px,#c2d0ed 2px 5px); border-radius: 50%; top: 54%; left: -19%; transform: rotate(6deg); }
@@ -30,9 +30,43 @@ p { margin-top: 10px; }
 const get=<T extends HTMLElement>(s:string)=>document.querySelector<T>(s)!
 const source=get<HTMLTextAreaElement>('#source'), frame=get<HTMLIFrameElement>('iframe'), prompt=get<HTMLTextAreaElement>('#prompt')
 let history:Revision[]=[],doc=initial,tab='preview'
-try{const data=JSON.parse(localStorage.getItem('margin-v1')||'null');if(data){doc=data.doc;history=data.history}}catch{}
-let pending=false
-function persist(){try{localStorage.setItem('margin-v1',JSON.stringify({doc,history}));get('#save').textContent='Saved locally'}catch{get('#save').textContent='Local storage full'}}
+let account=''
+let pending=false, active='', title='', version=0, dirty=false, navigating=false
+let saving:Promise<void>|undefined, saveTimer:ReturnType<typeof setTimeout>
+const picker=get<HTMLSelectElement>('#documents'), layout=get('main')
+const saveStatus=(message:string)=>{get('#save').textContent=message}
+async function api(route:string,method='GET',data?:unknown){
+  const response=await fetch('/api/'+route,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),'X-Studio-User':account},body:data?JSON.stringify(data):undefined})
+  if(!response.ok)throw Error(await response.text())
+  return response.json()
+}
+function scheduleSave(){
+  clearTimeout(saveTimer)
+  saveTimer=setTimeout(()=>flush().catch(()=>{}),240)
+}
+function persist(){dirty=true;saveStatus('Saving…');scheduleSave()}
+function flush():Promise<void>{
+  clearTimeout(saveTimer)
+  if(saving)return saving
+  saving=(async()=>{
+    while(dirty){
+      dirty=false
+      try{
+        const saved=await api('documents/'+active,'PUT',{title,doc,history,version})
+        version=saved.version
+        picker.selectedOptions[0].textContent=saved.title
+      }catch(error){
+        dirty=true;saveStatus(String(error));get('#retry').hidden=get('#copy').hidden=false
+        throw error
+      }
+    }
+    get('#retry').hidden=get('#copy').hidden=true;saveStatus('Saved')
+  })().finally(()=>{saving=undefined})
+  return saving
+}
+get('#retry').onclick=()=>flush().catch(()=>{})
+window.addEventListener('beforeunload',event=>{if(dirty||saving){event.preventDefault();event.returnValue=''}})
+document.addEventListener('visibilitychange',()=>{if(document.hidden && dirty)flush().catch(()=>{})})
 const undo=get<HTMLButtonElement>('#undo')
 function differs(other:DocumentSource){return doc.html!==other.html || doc.css!==other.css}
 function checkpoint(){pending=false;clearTimeout(timer)}
@@ -116,7 +150,7 @@ function log(who:string,content:string,detail?:string){
   get('#log').append(entry);entry.scrollIntoView({block:'nearest'});return entry
 }
 async function requestApi(name:string,data:unknown){
-  const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+  const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-User':account},body:JSON.stringify(data)})
   if(!r.ok)throw Error(await r.text());return r
 }
 type AssistantMessage={
@@ -167,11 +201,11 @@ async function chat(data:unknown){
   }finally{await reader.cancel();reader.releaseLock()}
   return message
 }
-const messages:Record<string,unknown>[]=[]
+let messages:Record<string,unknown>[]=[]
 const form=get<HTMLFormElement>('form'),send=get<HTMLButtonElement>('#send')
 form.onsubmit=async e=>{
   e.preventDefault();const request=prompt.value.trim();if(!request||send.disabled)return
-  send.disabled=true;prompt.value='';get('.intro').hidden=true;log('You',request);messages.push({role:'user',content:request})
+  send.disabled=true;controls();prompt.value='';get('.intro').hidden=true;log('You',request);messages.push({role:'user',content:request})
   get('#status').textContent='Working'
   try{
     for(let step=0;step<14;step++){
@@ -192,8 +226,77 @@ form.onsubmit=async e=>{
     }
     log('Assistant','Step limit reached. Send a message to continue.')
   }catch(err){log('Assistant',String(err))}
-  finally{send.disabled=false;get('#status').textContent='Ready'}
+  finally{send.disabled=false;controls();get('#status').textContent='Ready'}
 }
 document.querySelectorAll<HTMLButtonElement>('.ideas button').forEach((b,i)=>b.onclick=()=>{prompt.value=['Draft an outline for ','Refine this draft for clarity and flow.','Research this topic: '][i];prompt.focus()})
 prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit()}}
-render()
+const conversations=new Map<string,{messages:typeof messages,entries:Node[],draft:string}>()
+function controls(){
+  const locked=navigating || send.disabled
+  for(const id of ['documents','new','rename','import','logout','copy'])get<HTMLButtonElement>('#'+id).disabled=locked
+  layout.inert=navigating || !active
+}
+function option(item:{id:string,title:string}){picker.add(new Option(item.title,item.id))}
+function openDocument(item:{id:string,title:string,version:number,doc:DocumentSource,history:Revision[]}){
+  if(active)conversations.set(active,{messages,entries:Array.from(get('#log').childNodes),draft:prompt.value})
+  active=item.id;title=item.title;version=item.version;doc=item.doc;history=item.history
+  const conversation=conversations.get(active)
+  messages=conversation?.messages || [];prompt.value=conversation?.draft || ''
+  get('#log').replaceChildren(...(conversation?.entries || []));get('.intro').hidden=!!messages.length
+  picker.value=active;dirty=false;checkpoint();render();saveStatus('Saved')
+  get('#retry').hidden=get('#copy').hidden=true
+  window.history.replaceState(null,'','#'+active)
+}
+async function transition(work:()=>Promise<void>,save=true){
+  if(navigating || send.disabled)return
+  navigating=true;controls()
+  try{if(save && active)await flush();await work()}
+  catch(error){saveStatus(String(error));picker.value=active}
+  finally{navigating=false;controls()}
+}
+async function create(title:string,doc:DocumentSource,history:Revision[]=[]){
+  const item=await api('documents','POST',{title,doc,history})
+  option(item);openDocument({...item,doc,history})
+}
+picker.onchange=()=>{
+  const id=picker.value;picker.value=active
+  transition(async()=>openDocument(await api('documents/'+id)))
+}
+function askTitle(label:string,value:string){
+  const name=window.prompt(label,value)?.trim()
+  if(name && name.length>120){saveStatus('Use a title of up to 120 characters.');return}
+  return name
+}
+get('#new').onclick=()=>{
+  const name=askTitle('New document title','Untitled')
+  if(name)transition(()=>create(name,{html:'<p><br></p>',css:'body { font: 17px/1.6 Georgia, serif; margin: 24px; }'}))
+}
+get('#rename').onclick=()=>{
+  const name=askTitle('Rename document',title)
+  if(name){title=name;persist()}
+}
+get('#copy').onclick=()=>transition(async()=>{
+  clearTimeout(saveTimer)
+  if(saving)await saving.catch(()=>{})
+  await create((title.slice(0,113)+' (copy)'),doc,history)
+},false)
+get('#logout').onclick=()=>transition(async()=>{await api('logout','POST',{});location.replace('/')})
+get('#import').onclick=()=>transition(async()=>{
+  const legacy=JSON.parse(localStorage.getItem('margin-v1') || 'null')
+  await create('Imported draft',legacy.doc,legacy.history || [])
+  localStorage.removeItem('margin-v1');get('#import').hidden=true
+})
+get('#toggle-chat').onclick=()=>{
+  const chat=get('#chat'),toggle=get('#toggle-chat')
+  chat.hidden=!chat.hidden;layout.classList.toggle('expanded',chat.hidden)
+  toggle.textContent=chat.hidden?'Show chat':'Hide chat';toggle.setAttribute('aria-expanded',String(!chat.hidden))
+}
+transition(async()=>{
+  const library=await api('documents')
+  account=library.name;get('#account').textContent=account
+  for(const item of library.documents)option(item)
+  const id=library.documents.find((item:{id:string})=>item.id===location.hash.slice(1))?.id || library.documents[0]?.id
+  if(id)openDocument(await api('documents/'+id))
+  else await create('The art of noticing',initial)
+  try{get('#import').hidden=!localStorage.getItem('margin-v1')}catch{}
+},false)
