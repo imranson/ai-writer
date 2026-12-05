@@ -1,4 +1,5 @@
 import {edit,preview,record,type DocumentSource,type Revision} from './core.ts'
+import {contextView,readDocument,readHistory,workingNote,type Message} from './context.ts'
 import 'markdown-it/dist/markdown-it.min.js'
 declare function markdownit(options:{html:boolean}):{disable(rule:string):{render(source:string):string}}
 const markdown=markdownit({html:false}).disable('image')
@@ -154,7 +155,7 @@ async function requestApi(name:string,data:unknown){
   if(!r.ok)throw Error(await r.text());return r
 }
 type AssistantMessage={
-  role:'assistant',content:string,thinking?:string,
+  role:'assistant',content:string,
   tool_calls?:{function:{name:string,arguments:Parameters<typeof edit>[2]}}[]
 }
 async function chat(data:unknown){
@@ -166,7 +167,7 @@ async function chat(data:unknown){
     const chunk=JSON.parse(line)
     if(chunk.error)throw Error(String(chunk.error))
     const delta:Partial<AssistantMessage>=chunk.message||{}
-    if(delta.thinking)message.thinking=(message.thinking||'')+delta.thinking
+
     if(delta.tool_calls)message.tool_calls=(message.tool_calls||[]).concat(delta.tool_calls)
     if(delta.content){
       message.content+=delta.content
@@ -179,6 +180,7 @@ async function chat(data:unknown){
       body.innerHTML=markdown.render(message.content)
       if(atBottom)feed.scrollTop=feed.scrollHeight
     }
+    if(chunk.done_reason==='length')throw Error('The reply reached the output limit. Send a message to continue.')
     if(chunk.done)done=true
   }
   if(response.headers.get('Content-Type')?.split(';')[0]==='application/json'){
@@ -201,7 +203,7 @@ async function chat(data:unknown){
   }finally{await reader.cancel();reader.releaseLock()}
   return message
 }
-let messages:Record<string,unknown>[]=[]
+let messages:Message[]=[], note=''
 const form=get<HTMLFormElement>('form'),send=get<HTMLButtonElement>('#send')
 form.onsubmit=async e=>{
   e.preventDefault();const request=prompt.value.trim();if(!request||send.disabled)return
@@ -210,15 +212,18 @@ form.onsubmit=async e=>{
   try{
     for(let step=0;step<14;step++){
       let base={...doc}
-      const message=await chat({messages,doc:base});messages.push(message)
+      const archiveCount=messages.length
+      const message=await chat({view:contextView(messages,base,note)});messages.push(message)
       if(!message.tool_calls?.length)return
       for(const {function:fn} of message.tool_calls){
         let result:string
         log('Tool',fn.name,JSON.stringify(fn.arguments,null,2))
         try{
-          if(fn.name==='read_document'){base={...doc};result=JSON.stringify(base)}
+          if(fn.name==='read_document'){base={...doc};result=readDocument(base,fn.arguments)}
+          else if(fn.name==='save_note'){note=workingNote(fn.arguments as {note?:string});result='Note saved'}
+          else if(fn.name==='read_history')result=readHistory(messages,fn.arguments,archiveCount)
           else if(fn.name==='edit_document'){const next=edit(doc,base,fn.arguments);commit(next,'assistant edit');base=edit(base,base,fn.arguments);result='Edit applied'}
-          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments)).json()).slice(0,24000)
+          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments)).json())
           else throw Error('Unknown tool')
         }catch(err){result=String(err)}
         messages.push({role:'tool',tool_name:fn.name,content:result});log('Tool result',result.length>100?'Result received':result,result.length>100?result:undefined)
@@ -230,7 +235,7 @@ form.onsubmit=async e=>{
 }
 document.querySelectorAll<HTMLButtonElement>('.ideas button').forEach((b,i)=>b.onclick=()=>{prompt.value=['Draft an outline for ','Refine this draft for clarity and flow.','Research this topic: '][i];prompt.focus()})
 prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit()}}
-const conversations=new Map<string,{messages:typeof messages,entries:Node[],draft:string}>()
+const conversations=new Map<string,{messages:typeof messages,entries:Node[],draft:string,note:string}>()
 function controls(){
   const locked=navigating || send.disabled
   for(const id of ['documents','new','rename','import','logout','copy'])get<HTMLButtonElement>('#'+id).disabled=locked
@@ -238,10 +243,10 @@ function controls(){
 }
 function option(item:{id:string,title:string}){picker.add(new Option(item.title,item.id))}
 function openDocument(item:{id:string,title:string,version:number,doc:DocumentSource,history:Revision[]}){
-  if(active)conversations.set(active,{messages,entries:Array.from(get('#log').childNodes),draft:prompt.value})
+  if(active)conversations.set(active,{messages,note,entries:Array.from(get('#log').childNodes),draft:prompt.value})
   active=item.id;title=item.title;version=item.version;doc=item.doc;history=item.history
   const conversation=conversations.get(active)
-  messages=conversation?.messages || [];prompt.value=conversation?.draft || ''
+  note=conversation?.note || '';messages=conversation?.messages || [];prompt.value=conversation?.draft || ''
   get('#log').replaceChildren(...(conversation?.entries || []));get('.intro').hidden=!!messages.length
   picker.value=active;dirty=false;checkpoint();render();saveStatus('Saved')
   get('#retry').hidden=get('#copy').hidden=true

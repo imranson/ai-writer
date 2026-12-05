@@ -18,7 +18,7 @@ if (values.list) {
     const start = performance.now()
     let result
     try {
-      const actual = await runCase({model, prompt: task.prompt, doc: {...task.doc}})
+      const actual = await runCase({model, prompt: task.prompt, doc: {...task.doc}, history: structuredClone(task.history || [])})
       if (typeof actual?.reply !== 'string' || typeof actual.doc?.html !== 'string' || typeof actual.doc?.css !== 'string') {
         throw Error('Harness must return a reply string and document HTML and CSS strings')
       }
@@ -31,6 +31,6 @@ if (values.list) {
     results.push({id: task.id, ...result, elapsedMs: Math.round(performance.now() - start)})
   }
   const passed = results.filter(r => r.status === 'pass').length
-  console.log(JSON.stringify({suiteVersion: 2, model, harness: values.harness || 'studio', passed, total: cases.length, results}, null, 2))
+  console.log(JSON.stringify({suiteVersion: 3, model, harness: values.harness || 'studio', passed, total: cases.length, results}, null, 2))
   if (passed !== cases.length) process.exitCode = 1
 }

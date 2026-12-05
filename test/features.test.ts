@@ -22,12 +22,12 @@ test('revision snapshots can restore both source fields',()=>{
 test('print and preview serialize HTML and inline styles into a restricted document',()=>{
   const page=preview(doc);assert.ok(page.includes('<style>'+doc.css+'</style>'+doc.html));assert.match(page,/default-src 'none'/)
 })
-test('agent receives time, source, configured model and four tools',()=>{
+test('agent receives time, source, configured model and document, history and web tools',()=>{
   const payload=chatPayload([],doc,new Date(0))
   assert.match((payload.messages[0] as {content:string}).content,/1970-01-01T00:00:00.000Z/)
   assert.ok((payload.messages[0] as {content:string}).content.includes(doc.html))
   assert.equal(payload.model,process.env.OLLAMA_MODEL||'deepseek-v4.1-flash:1017-cloud')
-  assert.deepEqual(schemas.map(s=>s.function.name),['read_document','edit_document','web_search','web_fetch'])
+  assert.deepEqual(schemas.map(s=>s.function.name),['read_document','read_history','save_note','edit_document','web_search','web_fetch'])
 })
 test('HTTP shell, fingerprinted module graph and Ollama integration',async t=>{
   const calls:any[]=[]

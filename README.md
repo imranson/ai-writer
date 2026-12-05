@@ -18,24 +18,32 @@ Use New, Rename and the document selector to manage your private library. Edits 
 
 The server sends fresh HTML on every visit and content-addressed JavaScript and CSS with immutable cache headers.
 
+## Assistant context
+
+Studio and the built-in eval harness keep a bounded working context. Each call requests a 16,384-token Ollama window and up to 2,048 output tokens. The harness budgets serialized UTF-8 bytes conservatively to leave room for tool definitions and model formatting. Small drafts travel inline. For longer drafts, the model sees field lengths and can search or page through live HTML and CSS in 640-code-unit excerpts. Each page supplies a continuation offset. Exact-passage edits still run against the full source.
+
+The latest user request and recent complete tool exchanges have priority. Oversized messages carry an archive pointer. The model can search the original session or read a numbered message, and can maintain a short working note for constraints and unfinished work. Studio prepares this view before sending the chat request. The archive and note belong to the open document in the browser tab and expire on reload. Each request still has a 14-step limit.
+
+This design applies on-demand retrieval and structured notes to keep working context small. Position-dependent retrieval errors in long prompts motivated testing a decision and a passage buried in the middle of separate inputs. [Anthropic on context engineering](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) · [Liu et al., Lost in the Middle](https://aclanthology.org/2024.tacl-1.9/)
+
 ## Tests
 
 Run `npm test`. Tests use a simulated Ollama upstream. Browser integration tests use Chrome or Chromium when installed. Set CHROME_BIN to select the executable.
 
 ## Model and harness evals
 
-Run `npm run eval -- --list` to see the four writing tasks. With `OLLAMA_API_KEY` set, run the same suite for each setup and save its JSON report:
+Run `npm run eval -- --list` to see the five writing tasks. With `OLLAMA_API_KEY` set, run the same suite for each setup and save its JSON report:
 
 ```sh
 npm run --silent eval -- --model "$MODEL_A" > baseline.json
 npm run --silent eval -- --model "$MODEL_B" > candidate.json
 ```
 
-Set MODEL_A and MODEL_B to the Ollama model names you want to compare. To compare harnesses, hold the model fixed and add `--harness ./path/to/adapter.mjs` after the npm argument separator. The adapter exports an async `runCase({model, prompt, doc})` function returning `{doc, reply, trace?}`. Both input and output documents have string fields `html` and `css`. Each case starts a fresh conversation and document.
+Set MODEL_A and MODEL_B to the Ollama model names you want to compare. To compare harnesses, hold the model fixed and add `--harness ./path/to/adapter.mjs` after the npm argument separator. The adapter exports an async `runCase({model, prompt, doc, history})` function returning `{doc, reply, trace?}`. Both input and output documents have string fields `html` and `css`. Each case has an isolated document and an array of prior messages in chronological order.
 
 The built-in headless adapter uses Studio’s system prompt, tool schemas, and exact-passage editor. It uses a fixed clock, requests complete replies, and returns tool errors for web requests.
 
-Version 2 grades four independent tasks once per run. Each requires exact preservation of source outside the requested change.
+Version 3 grades five independent tasks once per run. Each requires exact preservation of source outside the requested change.
 
 | Case | What must succeed |
 | --- | --- |
@@ -43,7 +51,8 @@ Version 2 grades four independent tasks once per run. Each requires exact preser
 | Publication queue | Choose each next eligible row by dependency, date, and original order, and leave the previous issue intact. |
 | Guide | Rename an HTML ID and its local references across HTML and CSS, preserving similar IDs, external-page fragments, and comments. |
 | Print allocation | Reconcile revisions by approval status and revision number, apportion a reserve by largest remainder, apply a transfer, and rank the balances without editing the document. |
+| Archived decision | Recover an earlier decision from 320 prior messages and apply it to one record in a 1,600-record document. |
 
-The design combines editing instructions as studied in [CoEdIT](https://aclanthology.org/2023.findings-emnlp.350/) and checks requested changes alongside preservation conditions as in [WordEval](https://microsoft.github.io/WordEval/). All four fixtures are original to this suite.
+The design combines editing instructions as studied in [CoEdIT](https://aclanthology.org/2023.findings-emnlp.350/) and checks requested changes alongside preservation conditions as in [WordEval](https://microsoft.github.io/WordEval/). All five fixtures are original to this suite.
 
-The JSON report includes the suite version, per-case HTML and CSS checks, exact reply checks where requested, outputs, elapsed time, and adapter errors. Any failed check or adapter error produces exit code 1. Compare setups on the same suite version. Earlier unversioned reports used simpler prompts. These four cases measure instruction following and source preservation. Subjective prose quality requires a separate assessment.
+The JSON report includes the suite version, per-case HTML and CSS checks, exact reply checks where requested, outputs, elapsed time, and adapter errors. Any failed check or adapter error produces exit code 1. Compare setups on the same suite version. Earlier unversioned reports used simpler prompts. The cases measure instruction following, retrieval and source preservation. Subjective prose quality requires a separate assessment.

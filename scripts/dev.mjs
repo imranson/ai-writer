@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync, watchFile, unwatchFile } from 'node:fs'
 
 const sources = [
-  'src/server.ts', 'src/workspace.ts', 'src/core.ts', 'src/client.ts',
+  'src/server.ts', 'src/workspace.ts', 'src/core.ts', 'src/context.ts', 'src/client.ts',
   'src/index.html', 'src/studio.css', 'src/login.html', 'src/login.js',
 ]
 let child

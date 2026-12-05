@@ -38,7 +38,7 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   const root='http://127.0.0.1:'+(server.address() as AddressInfo).port
   const profile=mkdtempSync(join(tmpdir(),'margin-chrome-'))
   const proc=spawn(chrome!,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-pipe','--user-data-dir='+profile],{stdio:['ignore','ignore','ignore','pipe','pipe']})
-  t.after(async()=>{const done=once(proc,'exit');proc.kill();await done;rmSync(profile,{recursive:true,force:true})})
+  t.after(async()=>{const done=once(proc,'exit');proc.kill();await done;rmSync(profile,{recursive:true,force:true,maxRetries:4})})
   let seq=0,buffer=''
   const pending=new Map<number,(m:any)=>void>()
   const output=proc.stdio[4] as Readable, input=proc.stdio[3] as Writable
@@ -85,7 +85,7 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   await until("document.querySelector('#save').textContent==='Saved'")
   await js("location.reload()")
   await until("document.querySelector('iframe')?.contentDocument?.body?.innerText.includes('Human addition')")
-  assert.ok(await js("performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).length===4 && performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).every(e=>e.transferSize===0)"))
+  assert.ok(await js("performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).length===5 && performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')).every(e=>e.transferSize===0)"))
   await js("document.addEventListener('load',e=>{if(e.target.title==='Print document')e.target.contentWindow.print=()=>window.printRequested=true},true)")
   await js("document.querySelector('[data-tab=css]').click();source.value+=' h1{color:red}';source.dispatchEvent(new Event('input'));document.querySelector('#pdf').click()")
   await until('window.printRequested')
