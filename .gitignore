@@ -1,8 +1,2 @@
-node_modules/
 .env
-.env.*
-!.env.example
-out/
-build/
-dist/
-.vite/
+node_modules/
