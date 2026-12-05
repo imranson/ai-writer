@@ -4,7 +4,7 @@ A TypeScript writing desk with editable HTML and CSS, a live preview, and an Oll
 
 ## Run locally
 
-Set `OLLAMA_API_KEY` in the project-root `.env` file or export it in your shell. Run `npm run dev` and open http://localhost:3000. Saving changes under `src/` restarts the server automatically. Refresh the browser to pick up updated pages, scripts, and styles. Use `npm start` for a single run without watching files. Both commands load `.env` at startup. Exported variables take precedence. Restart the app after editing `.env`. The editor also works without a key. Set `OLLAMA_MODEL` to override the default `deepseek-v4.1-flash:1017-cloud`.
+Set `OLLAMA_API_KEY` in the project-root `.env` file or export it in your shell. Run `npm run dev` and open http://localhost:3000. Editing app source files restarts the dev server automatically and preserves terminal output. Refresh the browser to pick up updated pages, scripts, and styles. Use `npm start` for a single run without watching files. Both commands load `.env` at startup. Exported variables take precedence. Restart the app after editing `.env`. The editor also works without a key. Set `OLLAMA_MODEL` to override the default `deepseek-v4.1-flash:1017-cloud`.
 
 ## Deploy on Railway
 
