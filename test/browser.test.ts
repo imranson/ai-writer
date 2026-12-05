@@ -1,7 +1,7 @@
 // Drive Chromium over its debugging pipe without a browser automation dependency.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {existsSync,mkdtempSync,rmSync} from 'node:fs'
+import {existsSync,readFileSync,mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
@@ -14,7 +14,32 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   let round=0,release:()=>void
   const waiting=new Promise<void>(resolve=>release=resolve)
   const tool=(name:string,args:object)=>({function:{name,arguments:args}})
+  const report=readFileSync(new URL('./fixtures/ai-productivity.html',import.meta.url),'utf8').trim()
+  const reportPrompt='This is a research report. use citations properly. Then, refine the report. In point 4, you said "AI that drafts text but cannot query the customer database, file the ticket, or commit the change..." that is just an engineering problem. AI can now access the tools to query digital systems. attempt to find out why, despite this ability, AI is still not drastically transforming knowledge work, or at least not as much as we expect.'
+  const sentence='AI that drafts text but cannot query the customer database, file the ticket, or commit the change leaves the surrounding coordination work intact.'
+  const url='https://example.org/workflow-study'
+  const revision='Even with tool access, a reviewer must resolve exceptions. <a href="'+url+'">Workflow study</a>.'
+  const reportRounds=[
+    tool('web_search',{query:'knowledge work review costs'}),
+    ...[0,1,2,3].map(i=>tool('web_fetch',{url:url+'?page='+i})),
+    tool('edit_document',{field:'html',before:sentence,after:revision}),
+    tool('read_document',{field:'html',query:'The short answer'}),
+    tool('read_document',{field:'html',query:'What would actually unblock it'}),
+    tool('web_fetch',{url}),
+    tool('edit_document',{field:'html',before:'Give AI access to the systems where work completes, with clear authority limits.',after:'Measure the time spent reviewing automated actions.'}),
+  ]
+  let testingReport=false
+  const reportRequests:any[]=[]
   const server=app(async(url,init)=>{
+    if(String(url).endsWith('/show'))return Response.json({model_info:{'general.architecture':'demo','demo.context_length':65536,'vision.context_length':2048}})
+    if(testingReport){
+      if(String(url).endsWith('/web_search'))return Response.json({results:[{url:'https://example.org/workflow-study',title:'Workflow study',content:'Review costs affect cycle time.'}]})
+      if(String(url).endsWith('/web_fetch'))return Response.json({title:'Workflow study',content:'Review costs affect cycle time. '.repeat(1500)})
+      const payload=JSON.parse(String(init?.body))
+      const next=reportRounds[reportRequests.length]
+      reportRequests.push(payload)
+      return Response.json({done:true,message:next ? {role:'assistant',tool_calls:[next]} : {role:'assistant',content:'Revised section 4 and the recommendations.'}})
+    }
     if(!String(url).endsWith('/chat'))return Response.json({content:'web evidence'})
     const payload=JSON.parse(String(init?.body));assert.match(payload.messages[0].content,/Current UTC time/)
     assert.equal(payload.stream,true)
@@ -31,8 +56,11 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
       }})
       return new Response(stream,{headers:{'Content-Type':'application/x-ndjson'}})
     }
+    if(round===3) return new Promise<Response>((_resolve,reject)=>{
+      init!.signal!.addEventListener('abort',()=>reject(Error('Stopped')),{once:true})
+    })
     assert.equal(payload.messages.at(-1).content,'Edit applied')
-    return Response.json({message:{role:'assistant',content:'Revision complete.'}})
+    return Response.json({message:{role:'assistant',content:'Revision complete.'},done:true,prompt_eval_count:7500,eval_count:692})
   },'fake',':memory:')
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(()=>server.close())
   const root='http://127.0.0.1:'+(server.address() as AddressInfo).port
@@ -75,6 +103,11 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
   release!()
   await until("document.querySelector('#log').innerText.includes('Revision complete.')")
   assert.ok(await js("source.value.includes('Human addition') && source.value.includes('A revised title')"))
+  assert.equal(await js("document.querySelector('#context-usage').textContent"),'Context 13%')
+  await js("promptEl.value='Continue';document.querySelector('form').requestSubmit()")
+  await until("!document.querySelector('#stop').hidden")
+  await js("document.querySelector('#stop').click()")
+  await until("document.querySelector('#log').innerText.includes('Stopped.') && !document.querySelector('#send').disabled")
   for(const name of ['web_search','web_fetch','read_document','edit_document'])assert.ok(await js("document.querySelector('#log').innerText.includes('"+name+"')"))
   await js("document.querySelector('#history').click();document.querySelector('#revisions button').click()")
   assert.ok(await js("source.value.includes('Human addition') && source.value.includes('The art of noticing')"))
@@ -117,5 +150,16 @@ test('browser edits, concurrent agent tools, activity, history, persistence and 
     assert.ok(await js("document.querySelector('iframe').clientWidth*document.querySelector('iframe').clientHeight")>area)
     await js("document.querySelector('#toggle-chat').click()")
   }
+
+  testingReport=true
+  await js("document.querySelector('[data-tab=html]').click();source.value="+JSON.stringify(report)+";source.dispatchEvent(new Event('input'))")
+  await js("document.querySelector('#prompt').value="+JSON.stringify(reportPrompt)+";document.querySelector('form').requestSubmit()")
+  await until("document.querySelector('#log').innerText.includes('Revised section 4 and the recommendations.')")
+  assert.equal(reportRequests.length,reportRounds.length+1)
+  assert.ok(reportRequests[0].messages[0].content.includes(sentence))
+  assert.ok(reportRequests.every(p=>p.messages.some((m:any)=>m.role==='user' && m.content===reportPrompt)))
+  assert.ok(reportRequests[8].tools.some((t:any)=>t.function.name==='web_fetch'))
+  assert.ok(reportRequests.at(-1).messages[0].content.includes('Measure the time spent reviewing automated actions.'))
+  assert.equal(await js('source.value.includes('+JSON.stringify(revision)+') && !source.value.includes('+JSON.stringify(sentence)+')'),true)
 
 })

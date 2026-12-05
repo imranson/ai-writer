@@ -1,5 +1,5 @@
 import {edit,preview,record,type DocumentSource,type Revision} from './core.ts'
-import {contextView,researchReceipt,readDocument,readHistory,workingNote,type Message} from './context.ts'
+import {maxModelRounds,contextView,DocumentReader,readHistory,workingNote,type Message} from './context.ts'
 import 'markdown-it/dist/markdown-it.min.js'
 declare function markdownit(options:{html:boolean}):{disable(rule:string):{render(source:string):string}}
 const markdown=markdownit({html:false}).disable('image')
@@ -150,16 +150,26 @@ function log(who:string,content:string,detail?:string){
   if(detail){const d=document.createElement('details'),s=document.createElement('summary');s.textContent='View details';d.append(s,detail);entry.append(d)}
   get('#log').append(entry);entry.scrollIntoView({block:'nearest'});return entry
 }
-async function requestApi(name:string,data:unknown){
-  const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-User':account},body:JSON.stringify(data)})
+async function requestApi(name:string,data:unknown,signal:AbortSignal){
+  const r=await fetch('/api/'+name,{signal,method:'POST',headers:{'Content-Type':'application/json','X-Studio-User':account},body:JSON.stringify(data)})
   if(!r.ok)throw Error(await r.text());return r
 }
 type AssistantMessage={
   role:'assistant',content:string,
   tool_calls?:{function:{name:string,arguments:Parameters<typeof edit>[2]}}[]
 }
-async function chat(data:unknown){
-  const response=await requestApi('chat',data)
+let contextTokens:number|undefined, contextCapacity:number|undefined
+function showContext(tokens:number|undefined,capacity?:number){
+  contextCapacity=capacity
+  contextTokens=tokens
+  const indicator=get('#context-usage')
+  indicator.textContent=tokens===undefined ? 'Context —' : capacity ? 'Context '+Math.round(tokens/capacity*100)+'%' : 'Context '+tokens.toLocaleString()+' tokens'
+  indicator.title=tokens===undefined ? 'Context usage unavailable until the model reports token counts.' :
+    tokens.toLocaleString()+(capacity ? ' / '+capacity.toLocaleString() : ' (model capacity unavailable)')+' tokens in the last model round (input + output).'
+  indicator.setAttribute('aria-label',indicator.title)
+}
+async function chat(data:unknown,signal:AbortSignal){
+  const response=await requestApi('chat',data,signal)
   const message:AssistantMessage={role:'assistant',content:''}
   let body:HTMLElement|undefined, done=false
   function receive(line:string){
@@ -179,6 +189,10 @@ async function chat(data:unknown){
       const atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<32
       body.innerHTML=markdown.render(message.content)
       if(atBottom)feed.scrollTop=feed.scrollHeight
+    }
+    if(chunk.done || response.headers.get('Content-Type')?.startsWith('application/json')){
+      const {prompt_eval_count:input,eval_count:output}=chunk
+      showContext(Number.isSafeInteger(input) && input>=0 && Number.isSafeInteger(output) && output>=0 ? input+output : undefined,Number(response.headers.get('X-Context-Window')) || undefined)
     }
     if(chunk.done_reason==='length')throw Error('The reply reached the output limit. Send a message to continue.')
     if(chunk.done)done=true
@@ -205,43 +219,53 @@ async function chat(data:unknown){
 }
 let messages:Message[]=[], note=''
 const form=get<HTMLFormElement>('form'),send=get<HTMLButtonElement>('#send')
+const stop=get<HTMLButtonElement>('#stop')
+let running:AbortController|undefined
+stop.onclick=()=>running?.abort()
 form.onsubmit=async e=>{
   e.preventDefault();const request=prompt.value.trim();if(!request||send.disabled)return
-  send.disabled=true;controls();prompt.value='';get('.intro').hidden=true;log('You',request);messages.push({role:'user',content:request})
+  running=new AbortController()
+  const {signal}=running
+  stop.hidden=false;send.hidden=true;send.disabled=true;controls();prompt.value='';get('.intro').hidden=true;log('You',request);messages.push({role:'user',content:request})
   get('#status').textContent='Working'
   try{
-    for(let step=0;step<14;step++){
+    if (!contextCapacity) {
+      const metadata=await requestApi('context',{},signal)
+      contextCapacity=(await metadata.json()).capacity
+    }
+    const reader=new DocumentReader()
+    for(let step=0;step<maxModelRounds;step++){
+      signal.throwIfAborted()
       let base={...doc}
       const archiveCount=messages.length
-      const view=contextView(messages,base,note)
-      const receipt=researchReceipt(view)
-      if(receipt){
-        messages.push({role:'assistant',content:receipt});log('Assistant',receipt);return
-      }
-      const message=await chat({view});messages.push(message)
+      const view=contextView(messages,base,note,contextCapacity)
+      view.readProgress=reader.progress(base)
+      const message=await chat({view},signal);messages.push(message)
       if(!message.tool_calls?.length)return
       for(const {function:fn} of message.tool_calls){
         let result:string
         log('Tool',fn.name,JSON.stringify(fn.arguments,null,2))
         try{
-          if(fn.name==='read_document'){base={...doc};result=readDocument(base,fn.arguments)}
+          signal.throwIfAborted()
+          if(fn.name==='read_document'){base={...doc};result=reader.read(base,fn.arguments)}
           else if(fn.name==='save_note'){note=workingNote(fn.arguments as {note?:string});result='Note saved'}
           else if(fn.name==='read_history')result=view.historyAvailable ? readHistory(messages,fn.arguments,archiveCount) : 'History lookup unavailable. Continue the current request with the visible evidence and available tools.'
           else if(fn.name==='edit_document'){const next=edit(doc,base,fn.arguments);commit(next,'assistant edit');base=edit(base,base,fn.arguments);result='Edit applied'}
-          else if(['web_search','web_fetch'].includes(fn.name) && view.research?.finish)result='Research budget reached. Write using the collected evidence.'
-          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments)).json())
+          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments,signal)).json())
           else throw Error('Unknown tool')
         }catch(err){result=String(err)}
         messages.push({role:'tool',tool_name:fn.name,content:result});log('Tool result',result.length>100?'Result received':result,result.length>100?result:undefined)
       }
+      reader.progress(doc)
+      reader.checkProgress()
     }
     log('Assistant','Step limit reached. Send a message to continue.')
-  }catch(err){log('Assistant',String(err))}
-  finally{send.disabled=false;controls();get('#status').textContent='Ready'}
+  }catch(err){log('Assistant',signal.aborted?'Stopped.':String(err))}
+  finally{running=undefined;stop.hidden=true;send.hidden=false;send.disabled=false;controls();get('#status').textContent='Ready'}
 }
 document.querySelectorAll<HTMLButtonElement>('.ideas button').forEach((b,i)=>b.onclick=()=>{prompt.value=['Draft an outline for ','Refine this draft for clarity and flow.','Research this topic: '][i];prompt.focus()})
 prompt.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();form.requestSubmit()}}
-const conversations=new Map<string,{messages:typeof messages,entries:Node[],draft:string,note:string}>()
+const conversations=new Map<string,{messages:typeof messages,entries:Node[],draft:string,note:string,contextTokens?:number,contextCapacity?:number}>()
 function controls(){
   const locked=navigating || send.disabled
   for(const id of ['documents','new','rename','import','logout','copy'])get<HTMLButtonElement>('#'+id).disabled=locked
@@ -249,9 +273,10 @@ function controls(){
 }
 function option(item:{id:string,title:string}){picker.add(new Option(item.title,item.id))}
 function openDocument(item:{id:string,title:string,version:number,doc:DocumentSource,history:Revision[]}){
-  if(active)conversations.set(active,{messages,note,entries:Array.from(get('#log').childNodes),draft:prompt.value})
+  if(active)conversations.set(active,{messages,note,contextTokens,contextCapacity,entries:Array.from(get('#log').childNodes),draft:prompt.value})
   active=item.id;title=item.title;version=item.version;doc=item.doc;history=item.history
   const conversation=conversations.get(active)
+  showContext(conversation?.contextTokens,conversation?.contextCapacity)
   note=conversation?.note || '';messages=conversation?.messages || [];prompt.value=conversation?.draft || ''
   get('#log').replaceChildren(...(conversation?.entries || []));get('.intro').hidden=!!messages.length
   picker.value=active;dirty=false;checkpoint();render();saveStatus('Saved')

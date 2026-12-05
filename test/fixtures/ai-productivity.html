@@ -1,0 +1,71 @@
+<article>
+  <header>
+    <p class="kicker">Research brief · 5 December 2026</p>
+    <h1>Why capable AI is not yet producing large productivity gains</h1>
+    <p class="dek">The bottleneck is rarely the model alone. It is the cost of verifying its output, redesigning the work around it, measuring the result, and absorbing the change inside organisations.</p>
+  </header>
+
+  <section>
+    <h2>The short answer</h2>
+    <p>AI can raise output on a well-specified task and still leave firm-level productivity flat. The evidence points to several stacked bottlenecks rather than one: <strong>verification and rework</strong>, <strong>workflow and data integration</strong>, <strong>measurement</strong>, <strong>uneven gains across skill levels</strong>, and <strong>organisational absorption</strong>. Each adds friction that a better model does not automatically remove.</p>
+    <ul class="glance">
+      <li><strong>Verification:</strong> the human still has to check, correct, and take responsibility for the output.</li>
+      <li><strong>Integration:</strong> tools must reach the right systems, permissions, and data to act rather than advise.</li>
+      <li><strong>Measurement:</strong> speed is easy to see; quality, rework, and coordination costs are not.</li>
+      <li><strong>Distribution:</strong> gains concentrate among less-experienced workers and specific tasks.</li>
+      <li><strong>Absorption:</strong> process redesign, training, and incentives lag the technology.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>1. The verification tax</h2>
+    <p>Where AI output is plausible but not reliably correct, the human role shifts from producing to reviewing. That is only a saving if reviewing is materially cheaper than producing — which is often false for expert work, where errors are subtle and the reviewer carries the liability. This is the most direct explanation for results that surprise practitioners: in a randomised experiment with experienced open-source developers working on their own repositories, METR found AI tools made tasks <strong>20% slower</strong>, not faster (<a href="https://metr.org/blog/2026-02-24-uplift-update/">METR, 2026</a>). The developers were expert enough to notice and repair bad suggestions, so assistance added a review step without removing the original work.</p>
+    <p class="note">The finding is task- and population-specific: experienced developers, familiar codebases, mid-2025 tools. It is evidence about a bottleneck, not a verdict on all AI use.</p>
+  </section>
+
+  <section>
+    <h2>2. Measurement is itself a bottleneck</h2>
+    <p>It is hard to know whether AI is working, which makes it hard to invest, stop, or redesign intelligently. METR's follow-up is unusually candid: it abandoned the design of its newer experiment because selection effects and unreliable time measurement — including developers running several agents concurrently — made the productivity signal untrustworthy (<a href="https://metr.org/blog/2026-02-24-uplift-update/">METR, 2026</a>). If specialist researchers with instrumented tasks struggle to measure the effect, ordinary firms relying on output volume or self-reported time savings are unlikely to do better. Without a credible measure, adoption is driven by enthusiasm and competitive fear rather than by evidence about where the tool pays for itself.</p>
+  </section>
+
+  <section>
+    <h2>3. Gains are real but unevenly distributed</h2>
+    <p>The strongest positive evidence comes from structured, high-volume service work. In a study of the staggered rollout of a generative AI assistant to <strong>5,172 customer-support agents</strong>, access to the tool raised productivity by about <strong>14% on average</strong>, with much larger gains — roughly <strong>34%</strong> — for the least-experienced agents (<a href="https://digitaleconomy.stanford.edu/publication/generative-ai-at-work/">Brynjolfsson, Li &amp; Raymond</a>; <a href="https://hai.stanford.edu/news/will-generative-ai-make-you-more-productive-work-yes-only-if-youre-not-already-great-your-job">Stanford HAI</a>). The mechanism is compression of the skill gradient: the tool supplies the tacit knowledge that novices lack, while experts already have it.</p>
+    <p>That pattern limits aggregate effects. If gains accrue mainly to newcomers, the size of the productivity prize depends on how much work is done by novices, how quickly they are hired, and whether firms reorganise around them. It also means average effects can look modest even when the tool is genuinely valuable — and that senior staff may rationally report little benefit.</p>
+  </section>
+
+  <section>
+    <h2>4. Workflow, data, and authority</h2>
+    <p>Most knowledge work is not a single prompt. It is a chain of handoffs across documents, systems of record, approvals, and people. AI that drafts text but cannot query the customer database, file the ticket, or commit the change leaves the surrounding coordination work intact. The gains in the call-centre study came with a system already instrumented for measurement and a task with a clear success criterion — conditions many workflows lack. Integration also raises security, permissioning, and audit questions that slow deployment, particularly in regulated industries.</p>
+  </section>
+
+  <section>
+    <h2>5. Organisational absorption and the J-curve</h2>
+    <p>General-purpose technologies typically require complementary investment — process redesign, training, new roles, changed performance metrics — before they show up in aggregate statistics. <span class="analytic">Analytic claim, not a measured result in the studies cited:</span> this produces a J-curve, where early AI adoption costs more than it saves and gains arrive only after the work is restructured. The corollary is that the binding constraint is managerial rather than technical: organisations that bolt AI onto unchanged processes should expect the verification tax without the reorganisation benefit.</p>
+  </section>
+
+  <section>
+    <h2>6. Labour-market adjustment</h2>
+    <p>Productivity also depends on who is available to do the rearranged work. Recent work from the Stanford Digital Economy Lab examines employment effects of AI exposure and reports that adjustment is concentrated rather than uniform — effects fall disproportionately on younger or entry-level workers in exposed occupations, even where aggregate employment is stable (<a href="https://digitaleconomy.stanford.edu/publication/canaries-in-the-coal-mine-six-facts-about-the-recent-employment-effects-of-artificial-intelligence/">Brynjolfsson, Chandar &amp; Chen</a>). If the pipeline through which juniors acquire expertise narrows, the short-run saving may be offset by a longer-run shortage of people able to verify and supervise AI output — the very capability the verification bottleneck depends on.</p>
+  </section>
+
+  <section>
+    <h2>What would actually unblock it</h2>
+    <ul>
+      <li><strong>Measure cycle time and rework, not just output.</strong> Track review time, correction rates, and downstream defects; treat self-reported savings sceptically.</li>
+      <li><strong>Redesign the workflow, not just the prompt.</strong> Give AI access to the systems where work completes, with clear authority limits.</li>
+      <li><strong>Target novice-heavy, well-instrumented tasks first</strong>, where the evidence of gain is strongest.</li>
+      <li><strong>Invest in verification infrastructure:</strong> tests, citations, audit logs, and cheap rollback reduce the cost of trusting output.</li>
+      <li><strong>Change incentives and job design</strong> so that time saved is redeployed rather than absorbed into existing slack.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What the evidence does not settle</h2>
+    <p>The evidence base is thin and fast-moving. Most rigorous estimates cover a handful of occupations — software development and customer support — and METR's own experience shows how quickly tool changes and selection effects can invalidate a measurement design. I could not verify widely circulated claims about the share of enterprise AI pilots producing no measurable profit-and-loss impact, so those figures are deliberately excluded here. Aggregate productivity statistics have not yet shown a clear AI-driven acceleration, but the lag between adoption and measured output is exactly what the absorption argument predicts, so this is weak evidence either way. The honest summary: task-level gains are documented and can be large; firm-level and economy-wide gains are constrained by verification, integration, measurement, and reorganisation, and the relative weight of those constraints is still an open empirical question.</p>
+  </section>
+
+  <footer>
+    <p class="sources"><strong>Sources:</strong> METR, “We Are Changing our Developer Productivity Experiment Design” (24 Feb 2026), <a href="https://metr.org/blog/2026-02-24-uplift-update/">metr.org</a>; Brynjolfsson, Li &amp; Raymond, “Generative AI at Work,” Stanford Digital Economy Lab, <a href="https://digitaleconomy.stanford.edu/publication/generative-ai-at-work/">digitaleconomy.stanford.edu</a>; Stanford HAI summary, <a href="https://hai.stanford.edu/news/will-generative-ai-make-you-more-productive-work-yes-only-if-youre-not-already-great-your-job">hai.stanford.edu</a>; Brynjolfsson, Chandar &amp; Chen, “Canaries in the Coal Mine? Six Facts about the Recent Employment Effects of Artificial Intelligence,” <a href="https://digitaleconomy.stanford.edu/publication/canaries-in-the-coal-mine-six-facts-about-the-recent-employment-effects-of-artificial-intelligence/">digitaleconomy.stanford.edu</a>.</p>
+  </footer>
+</article>

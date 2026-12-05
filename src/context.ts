@@ -2,7 +2,9 @@ import type {DocumentSource} from './core.ts'
 
 export type Message = {role:string, content?:string, tool_name?:string, tool_calls?:unknown[]}
 type ReadArgs = {field?:'html'|'css', offset?:number, query?:string, message?:number}
-export type ContextView = {source:string, count:number, historyAvailable:boolean, research?:{evidence:string[], finish:boolean, appliedEdits:number, wrapUp:boolean}, note:string, messages:Message[]}
+export type ContextView = {readProgress?:string, source:string, count:number, historyAvailable:boolean, research?:{evidence:string[], writingDue:boolean, appliedEdits:number}, note:string, messages:Message[]}
+
+export const maxModelRounds = 10_000
 
 const encoder = new TextEncoder()
 const bytes = (value:unknown) => encoder.encode(JSON.stringify(value)).length
@@ -10,10 +12,44 @@ const sourceBudget = 3000
 const historyBudget = 7000
 const pageLength = 640
 
-function inlineSource(doc:DocumentSource) {
-  if (doc.html.length + doc.css.length > sourceBudget) return
+function inlineSource(doc:DocumentSource, budget=sourceBudget) {
+  if (doc.html.length + doc.css.length > budget) return
   const source = JSON.stringify({html:doc.html, css:doc.css})
-  if (bytes(source) <= sourceBudget) return source
+  if (bytes(source) <= budget) return source
+}
+
+// Use conservative byte budgets. Keep navigation and the requested passage pinned
+// when the full draft cannot fit, including on the first call before model metadata arrives.
+function documentContext(doc:DocumentSource, request:string, budget:number) {
+  const full = inlineSource(doc,budget)
+  if (full) return full
+  const parts = ['Use read_document. Field lengths (UTF-16): html='+doc.html.length+', css='+doc.css.length+'.']
+  const add = (part:string) => {
+    if (bytes([...parts,part].join('\n'))<=budget) parts.push(part)
+  }
+  if (doc.html.length && doc.html.length<budget) add('Live HTML: '+doc.html)
+  if (parts.length===1) {
+    for (const match of request.matchAll(/["“]([^"”\n]{8,})["”]/g)) {
+      const quote=match[1].replace(/(?:\.{3}|…)$/,'').trim()
+      if (!quote) continue
+      const index=doc.html.indexOf(quote)
+      if (index<0) continue
+      const start=Math.max(0,index-200)
+      add('Live HTML near offset '+index+': '+doc.html.slice(start,index+quote.length+600))
+    }
+    const section=request.match(/\b(?:point|section)\s+(\d+)\b/i)?.[1]
+    const headings:string[]=[]
+    for (const match of doc.html.matchAll(/<h[1-6]\b[^>]*>([^]*?)<\/h[1-6]>/gi)) {
+      const title=match[1].replace(/<[^>]+>/g,'').trim().slice(0,100)
+      if (section && title.match(/^\d+\b/)?.[0]===section && parts.length===1) {
+        add('Live HTML at offset '+match.index+': '+doc.html.slice(match.index,match.index+850))
+      }
+      if (headings.length<20) headings.push(match.index+' '+title)
+      if (headings.length===20 && (!section || parts.length>1)) break
+    }
+    if (headings.length) add('Heading offsets: '+headings.join(' | '))
+  }
+  return parts.join('\n')
 }
 
 function position(value:unknown, fallback:number) {
@@ -48,6 +84,62 @@ export function readDocument(doc:DocumentSource, args:ReadArgs = {}) {
     if (result) return JSON.stringify({field:key,...result})
   }
   return 'No literal match.'
+}
+
+// Keep paging state outside the compacted transcript for one user request.
+export class DocumentReader {
+  private fields = new Map<string,{source:string, pages:Map<number,number>, next:number}>()
+  private refusals = 0
+
+  progress(doc:DocumentSource) {
+    const lines:string[] = []
+    for (const [field,state] of this.fields) {
+      if (doc[field as keyof DocumentSource]!==state.source) {
+        this.fields.delete(field)
+        this.refusals=0
+      } else if (state.next>0) {
+        lines.push(field+' already read 0–'+state.next+' of '+state.source.length+
+          (state.next===state.source.length ? ' (end of field)' : ' (next unread offset '+state.next+')'))
+      }
+    }
+    return lines.join('. ')
+  }
+
+  read(doc:DocumentSource,args:ReadArgs={}) {
+    this.progress(doc)
+    const field=args.field ?? 'html'
+    if (args.query) {
+      const result=readDocument(doc,args)
+      this.refusals=0
+      return result
+    }
+    const offset=position(args.offset,0)
+    const state=this.fields.get(field) ?? {source:doc[field],pages:new Map<number,number>(),next:0}
+    if (offset<state.next || state.pages.has(offset)) {
+      this.refusals++
+      return 'Already read this page. '+this.progress(doc)+'. Use a literal query for a specific passage, apply the edit, or answer.'
+    }
+    const result=readDocument(doc,args)
+    const parsed=JSON.parse(result)
+    const inline=typeof parsed.html==='string'
+    for (const key of inline ? ['html','css'] as const : [field]) {
+      const entry=key===field ? state : {source:doc[key],pages:new Map<number,number>(),next:0}
+      entry.pages.set(offset,inline ? doc[key].length : parsed.next ?? doc[key].length)
+      while (entry.pages.has(entry.next)) {
+        const end=entry.pages.get(entry.next)!
+        if (end<=entry.next) break
+        entry.pages.delete(entry.next)
+        entry.next=end
+      }
+      this.fields.set(key,entry)
+    }
+    this.refusals=0
+    return result
+  }
+
+  checkProgress() {
+    if (this.refusals>=3) throw Error('Stopped after repeated requests for document pages already read.')
+  }
 }
 
 export function readHistory(messages:Message[], args:ReadArgs = {}, count=messages.length) {
@@ -99,15 +191,14 @@ export function workingNote(args:{note?:string}) {
 // the original web tool rounds are too large to fit together in context.
 function researchContext(messages:Message[], active:number) {
   const sources = new Map<string,string>()
-  let rounds = 0, modelTurns = 0, appliedEdits = 0, verificationRounds = 0
+  let rounds = 0, appliedEdits = 0, researched = false
   for (let i=active+1; i<messages.length; i++) {
     const m = messages[i]
     if (m.role==='tool' && m.tool_name==='edit_document' && m.content==='Edit applied') {
       appliedEdits++
-      verificationRounds=0
+      rounds=0
     }
     if (m.role!=='assistant') continue
-    modelTurns++
     let usedWeb = false
     const calls = m.tool_calls as {function?:{name?:string,arguments?:{url?:string}}}[] | undefined
     for (const [index,call] of (calls ?? []).entries()) {
@@ -129,29 +220,27 @@ function researchContext(messages:Message[], active:number) {
         }
       } catch { /* Failed lookups still consume a research round. */ }
     }
-    if (usedWeb) rounds++
-    if (appliedEdits && calls?.length && calls.every(call=>call.function?.name==='read_document')) verificationRounds++
-    else verificationRounds=0
+    if (usedWeb) {rounds++; researched=true}
   }
-  if (!rounds) return
+  if (!researched) return
   const evidence:string[] = []
   for (const source of Array.from(sources.values()).reverse()) {
     if (bytes([...evidence,source])<=2500) evidence.push(source)
   }
-  return {evidence,finish:rounds>=4 || modelTurns>=9,appliedEdits,wrapUp:appliedEdits>0 && (verificationRounds>=2 || modelTurns>=12)}
+  return {evidence,writingDue:rounds>=4,appliedEdits}
 }
 
-export function researchReceipt(view:ContextView) {
-  if (view.research?.wrapUp) return 'Research finished with '+view.research.appliedEdits+' document edit'+(view.research.appliedEdits===1 ? '' : 's')+' applied.'
-}
+export const maxViewBytes = 128_000
 
-// Keep the active request even when a single tool round exhausts the history budget.
-export function contextView(messages:Message[], doc:DocumentSource, note=''):ContextView {
-  const source = inlineSource(doc) ?? 'Use read_document. Field lengths (UTF-16): html='+doc.html.length+', css='+doc.css.length+'.'
+export function contextView(messages:Message[], doc:DocumentSource, note='', capacity?:number):ContextView {
+  const known=capacity!==undefined && Number.isSafeInteger(capacity) && capacity>0
+  const budget=known ? Math.max(1024, Math.min(60000, Math.floor(capacity/2))) : sourceBudget
   const active = messages.findLastIndex(m=>m.role==='user')
-  const request = active < 0 ? [] : [excerpt(messages[active],active,2200)]
+  const source=documentContext(doc,messages[active]?.content || '',budget)
+  const historyLimit = known ? budget : historyBudget
+  const request = active < 0 ? [] : [excerpt(messages[active],active,Math.min(12000,Math.floor(historyLimit/3)))]
   const research = researchContext(messages,active)
-  let remaining = historyBudget - bytes(request) - (research ? bytes(research) : 0)
+  let remaining = historyLimit - bytes(request) - (research ? bytes(research) : 0)
   const recent:Message[][] = []
   let i = messages.length-1
   while (i>=0) {
@@ -162,7 +251,7 @@ export function contextView(messages:Message[], doc:DocumentSource, note=''):Con
     const group:Message[] = []
     let cost = 0
     for (let j=i; j<end && cost<=remaining; j++) {
-      const m = excerpt(messages[j],j,3200)
+      const m = excerpt(messages[j],j,Math.max(1024, Math.min(16000, Math.floor(historyLimit/2))))
       group.push(m)
       cost += bytes(m)+1
     }
@@ -193,7 +282,7 @@ export function contextView(messages:Message[], doc:DocumentSource, note=''):Con
   }
   const visibleRequest = visible.findLastIndex(m=>m.role==='user')
   const priorContextMissing = visibleRequest<active || visible.slice(0,visibleRequest+1).some(m=>m.content?.includes(' via read_history]'))
-  const historyAvailable = incomplete && !repeated && !research?.finish && (!research || priorContextMissing)
+  const historyAvailable = incomplete && !repeated && (!research || priorContextMissing)
   if (!historyAvailable && research) {
     for (const m of visible) {
       if (m.role==='tool' && m.tool_name?.startsWith('web_')) m.content=m.content?.replace(/ \[Full message \d+ via read_history\]$/, ' [Excerpt]')

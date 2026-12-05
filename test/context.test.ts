@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {contextView,readDocument,readHistory,workingNote,type Message} from '../src/context.ts'
 import {runCase} from '../eval/studio.mjs'
 import {cases} from '../eval/cases.mjs'
@@ -9,7 +10,8 @@ test('the long-session case can retrieve both hidden facts and edit only the tar
   let calls=0
   const actual=await runCase({...task,model:'fixture'},async(_url,init)=>{
     const payload=JSON.parse(init.body)
-    assert.ok(Buffer.byteLength(init.body)<payload.options.num_ctx-payload.options.num_predict)
+    assert.ok(Buffer.byteLength(init.body)<14500)
+    assert.equal(payload.options.num_ctx,undefined)
     const latest=payload.messages.at(-1).content
     const tool=(name:string,args:object)=>({role:'assistant',tool_calls:[{function:{name,arguments:args}}]})
     let message
@@ -110,18 +112,73 @@ test('research reserves writing rounds and retains citations when large tool res
   }
   const view=contextView(messages,doc)
   assert.ok(Buffer.byteLength(JSON.stringify(view))<11500)
-  assert.ok(view.research?.finish)
+  assert.ok(view.research?.writingDue)
   const payload=chatPayload(messages,doc)
   assert.ok(payload.messages.at(-1)!.content!.includes(url))
   assert.match(payload.messages.at(-1)!.content!,/Training takes time/)
-  assert.deepEqual(payload.tools.map(t=>t.function.name),['read_document','save_note','edit_document'])
+  assert.ok(payload.tools.some(t=>t.function.name==='web_fetch'))
   messages.push({role:'assistant',tool_calls:[{function:{name:'edit_document',arguments:{field:'html',before:'x',after:'draft'}}}]},
     {role:'tool',tool_name:'edit_document',content:'Edit applied'})
   for(let i=0;i<2;i++) messages.push({role:'assistant',tool_calls:[{function:{name:'read_document',arguments:{}}}]},
     {role:'tool',tool_name:'read_document',content:'Draft text'})
   const finished=chatPayload(messages,doc)
-  assert.equal(finished.tools.length,0)
+  assert.ok(finished.tools.some(t=>t.function.name==='edit_document'))
   assert.match(finished.messages[0].content!,/already applied 1 document edit/)
   messages.push({role:'user',content:'Research another topic.'})
   assert.equal(contextView(messages,doc).research,undefined)
+})
+
+test('a request can finish after more than fourteen tool rounds',async()=>{
+  let rounds=0
+  const result=await runCase({model:'fixture',prompt:'Review the document.',doc:{html:'x'.repeat(10240),css:''}},async()=>{
+    const message=++rounds<=16
+      ? {role:'assistant',tool_calls:[{function:{name:'read_document',arguments:{field:'html',offset:(rounds-1)*640}}}]}
+      : {role:'assistant',content:'Finished.'}
+    return Response.json({message})
+  })
+  assert.equal(result.trace.length,16)
+  assert.equal(result.reply,'Finished.')
+})
+
+test('a restarted 0–9600 scan survives compaction and redirects to editing',async()=>{
+  let round=0
+  const html='Draft '+'x'.repeat(10100)
+  const actual=await runCase({model:'fixture',prompt:'Revise the draft.',doc:{html,css:''}},async(_url,init)=>{
+    const {messages}=JSON.parse(init.body)
+    let call
+    if (round<=16) call={name:'read_document',arguments:{field:'html',offset:round===16 ? 0 : round*640}}
+    else if (round===17) {
+      assert.match(messages[0].content,/end of field/)
+      assert.match(messages.at(-1).content,/Already read this page/)
+      call={name:'edit_document',arguments:{field:'html',before:'Draft',after:'Edited'}}
+    } else assert.doesNotMatch(messages[0].content,/end of field/)
+    round++
+    return Response.json({message:call ? {role:'assistant',tool_calls:[{function:call}]} : {role:'assistant',content:'Done.'}})
+  })
+  assert.equal(actual.doc.html,'Edited'+html.slice(5))
+})
+
+test('a model that ignores repeated-page feedback stops promptly',async()=>{
+  let calls=0
+  await assert.rejects(runCase({model:'fixture',prompt:'Review',doc:{html:'Draft',css:''}},async()=>{
+    calls++
+    return Response.json({message:{role:'assistant',tool_calls:[{function:{name:'read_document',arguments:{}}}]}})
+  }),/repeated requests for document pages already read/)
+  assert.equal(calls,4)
+})
+
+test('a compact window keeps the cited passage addressable after an edit changes the quote',()=>{
+  const html=readFileSync(new URL('./fixtures/ai-productivity.html',import.meta.url),'utf8')
+  const quote='AI that drafts text but cannot query the customer database, file the ticket, or commit the change'
+  const messages=[{role:'user',content:'Revise point 4, especially "'+quote+'..." and cite the evidence.'}]
+  const css='x'.repeat(75000)
+  const before=contextView(messages,{html,css})
+  assert.ok(before.source.includes(quote))
+  assert.match(before.source,/Heading offsets:/)
+  const after=contextView(messages,{html:html.replace(quote,'A connected tool'),css})
+  assert.match(after.source,/4\. Workflow, data, and authority/)
+  assert.match(after.source,/A connected tool/)
+  const roomy=contextView(messages,{html,css},'',65536)
+  assert.ok(roomy.source.includes(html))
+  assert.ok(!roomy.source.includes(css))
 })
