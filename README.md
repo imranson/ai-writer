@@ -1,6 +1,6 @@
 # Margin writing studio
 
-A TypeScript writing desk with editable HTML and CSS, a live preview, and an Ollama Cloud writing assistant. Requires Node 22.19 or newer. There are no npm dependencies.
+A TypeScript writing desk with editable HTML and CSS, a live preview, and an Ollama Cloud writing assistant. Requires Node 22.19 or newer. Run `npm ci` to install dependencies.
 
 ## Run locally
 
@@ -12,7 +12,7 @@ Create a Railway service from this repository, set `OLLAMA_API_KEY` in its varia
 
 ## Writing
 
-Select HTML or CSS to edit the source. Preview renders the result in a script-disabled frame. The assistant receives the current UTC time and source. Its activity feed shows messages, tool calls, arguments and results. It can search and fetch through Ollama, read the live document, and replace unique passages. Conflicting edits return feedback to the agent.
+Click inside Preview to edit the rendered document, or select HTML or CSS to edit its source. Undo reverses the most recent document change, including assistant edits and history restores. The assistant receives the current UTC time and source. Its activity feed streams Markdown-formatted replies and shows messages, tool calls, arguments and results. It can search and fetch through Ollama, read the live document, and replace unique passages. Conflicting edits return feedback to the agent.
 
 The document and last 80 revision snapshots are stored in this browser. Restore a snapshot from History. Restoring also creates a snapshot. Chat activity lasts for the current page session. Export PDF opens the browser print dialog for the document. Select Save as PDF.
 

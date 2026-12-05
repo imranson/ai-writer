@@ -1,4 +1,7 @@
 import {edit,preview,record,type DocumentSource,type Revision} from './core.ts'
+import 'markdown-it/dist/markdown-it.min.js'
+declare function markdownit(options:{html:boolean}):{disable(rule:string):{render(source:string):string}}
+const markdown=markdownit({html:false}).disable('image')
 const initial:DocumentSource={
 html:`<article>
   <div class="art" aria-hidden="true"><i></i><b></b><em></em></div>
@@ -30,19 +33,57 @@ let history:Revision[]=[],doc=initial,tab='preview'
 try{const data=JSON.parse(localStorage.getItem('margin-v1')||'null');if(data){doc=data.doc;history=data.history}}catch{}
 let pending=false
 function persist(){try{localStorage.setItem('margin-v1',JSON.stringify({doc,history}));get('#save').textContent='Saved locally'}catch{get('#save').textContent='Local storage full'}}
-function checkpoint(){if(pending){history=record(history,doc,'Your edit');pending=false;persist()}}
-function render(){
-  frame.srcdoc=preview(doc)
+const undo=get<HTMLButtonElement>('#undo')
+function differs(other:DocumentSource){return doc.html!==other.html || doc.css!==other.css}
+function checkpoint(){pending=false;clearTimeout(timer)}
+function render(reloadPreview=true){
+  if(reloadPreview && tab==='preview')frame.srcdoc=preview(doc)
   const words=new DOMParser().parseFromString(doc.html,'text/html').body.textContent?.trim()
   get('#words').textContent=(words?words.split(/\s+/).length:0)+' words'
+  undo.disabled=!history.some(r=>differs(r.doc))
   if(tab!=='preview' && source.value!==doc[tab as keyof DocumentSource])source.value=doc[tab as keyof DocumentSource]
 }
-function commit(next:DocumentSource,label:string){checkpoint();history=record(history,doc,'Before '+label);doc=next;persist();render()}
+function commit(next:DocumentSource,label:string){
+  checkpoint()
+  if(!differs(next))return
+  history=record(history,doc,'Before '+label);doc=next;persist();render()
+}
 let timer:ReturnType<typeof setTimeout>
-source.oninput=()=>{
+function manualEdit(field:keyof DocumentSource,value:string){
+  if(doc[field]===value)return
   if(!pending)history=record(history,doc,'Before your edit')
-  pending=true;doc={...doc,[tab]:source.value};persist();render()
+  pending=true;doc={...doc,[field]:value};persist();render(false)
   clearTimeout(timer);timer=setTimeout(checkpoint,800)
+}
+source.oninput=()=>{if(tab==='html'||tab==='css')manualEdit(tab,source.value)}
+frame.onload=()=>{
+  const page=frame.contentDocument
+  if(!page?.body || page.URL!=='about:srcdoc')return
+  page.designMode='on'
+  let original=doc.html
+  const parsed=new DOMParser().parseFromString(original,'text/html')
+  const fullDocument=parsed.doctype || /<(?:html|head|body)(?:\s|>)/i.test(original)
+  const head=parsed.head.innerHTML
+  page.addEventListener('input',()=>{
+    if(tab!=='preview'||page!==frame.contentDocument||original!==doc.html)return
+    let html=page.body.innerHTML
+    if(fullDocument){
+      parsed.body.innerHTML=html
+      html=(parsed.doctype?new XMLSerializer().serializeToString(parsed.doctype):'')+parsed.documentElement.outerHTML
+    }else{
+      html=head+html
+    }
+    manualEdit('html',html)
+    original=html
+  })
+}
+undo.onclick=()=>{
+  checkpoint()
+  while(history.length){
+    const previous=history.pop()!.doc
+    if(differs(previous)){doc=previous;break}
+  }
+  persist();render()
 }
 document.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.onclick=()=>{
   checkpoint();tab=b.dataset.tab!;source.hidden=tab==='preview';frame.hidden=!source.hidden
@@ -72,11 +113,59 @@ get('#close').onclick=()=>dialog.close()
 function log(who:string,content:string,detail?:string){
   const entry=document.createElement('div');entry.className='entry';const label=document.createElement('strong');label.textContent=who;entry.append(label,content)
   if(detail){const d=document.createElement('details'),s=document.createElement('summary');s.textContent='View details';d.append(s,detail);entry.append(d)}
-  get('#log').append(entry);entry.scrollIntoView({block:'nearest'})
+  get('#log').append(entry);entry.scrollIntoView({block:'nearest'});return entry
 }
-async function api(name:string,data:unknown){
+async function requestApi(name:string,data:unknown){
   const r=await fetch('/api/'+name,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
-  if(!r.ok)throw Error(await r.text());return r.json()
+  if(!r.ok)throw Error(await r.text());return r
+}
+type AssistantMessage={
+  role:'assistant',content:string,thinking?:string,
+  tool_calls?:{function:{name:string,arguments:Parameters<typeof edit>[2]}}[]
+}
+async function chat(data:unknown){
+  const response=await requestApi('chat',data)
+  const message:AssistantMessage={role:'assistant',content:''}
+  let body:HTMLElement|undefined, done=false
+  function receive(line:string){
+    if(!line.trim())return
+    const chunk=JSON.parse(line)
+    if(chunk.error)throw Error(String(chunk.error))
+    const delta:Partial<AssistantMessage>=chunk.message||{}
+    if(delta.thinking)message.thinking=(message.thinking||'')+delta.thinking
+    if(delta.tool_calls)message.tool_calls=(message.tool_calls||[]).concat(delta.tool_calls)
+    if(delta.content){
+      message.content+=delta.content
+      if(!body){
+        body=document.createElement('div');body.className='markdown'
+        log('Assistant','').append(body)
+      }
+      const feed=get('.feed')
+      const atBottom=feed.scrollHeight-feed.scrollTop-feed.clientHeight<32
+      body.innerHTML=markdown.render(message.content)
+      if(atBottom)feed.scrollTop=feed.scrollHeight
+    }
+    if(chunk.done)done=true
+  }
+  if(response.headers.get('Content-Type')?.split(';')[0]==='application/json'){
+    receive(await response.text())
+    return message
+  }
+  if(!response.body)throw Error('Empty chat response')
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer=''
+  try{
+    while(true){
+      const part=await reader.read()
+      if(part.done)break
+      const lines=(buffer+part.value).split('\n')
+      buffer=lines.pop()!
+      for(const line of lines)receive(line)
+    }
+    receive(buffer)
+    if(!done)throw Error('Chat stream ended before the reply finished.')
+  }finally{await reader.cancel();reader.releaseLock()}
+  return message
 }
 const messages:Record<string,unknown>[]=[]
 const form=get<HTMLFormElement>('form'),send=get<HTMLButtonElement>('#send')
@@ -87,8 +176,7 @@ form.onsubmit=async e=>{
   try{
     for(let step=0;step<14;step++){
       let base={...doc}
-      const {message}=await api('chat',{messages,doc:base});messages.push(message)
-      if(message.content)log('Assistant',message.content)
+      const message=await chat({messages,doc:base});messages.push(message)
       if(!message.tool_calls?.length)return
       for(const {function:fn} of message.tool_calls){
         let result:string
@@ -96,7 +184,7 @@ form.onsubmit=async e=>{
         try{
           if(fn.name==='read_document'){base={...doc};result=JSON.stringify(base)}
           else if(fn.name==='edit_document'){const next=edit(doc,base,fn.arguments);commit(next,'assistant edit');base=edit(base,base,fn.arguments);result='Edit applied'}
-          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await api(fn.name,fn.arguments)).slice(0,24000)
+          else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments)).json()).slice(0,24000)
           else throw Error('Unknown tool')
         }catch(err){result=String(err)}
         messages.push({role:'tool',tool_name:fn.name,content:result});log('Tool result',result.length>100?'Result received':result,result.length>100?result:undefined)
