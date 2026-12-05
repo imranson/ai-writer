@@ -64,3 +64,64 @@ test('oversized user requests and tool rounds remain recoverable under a bounded
   assert.match(JSON.parse(readHistory(original,{message:1})).text,/edit_document/)
   assert.throws(()=>workingNote({note:'界'.repeat(800)}))
 })
+
+test('self-contained research starts with web tools and keeps multiple source URLs visible',async()=>{
+  const prompt='Research this topic: what are the bottlenecks limiting ai from increasing productivity?'
+  const doc={html:'',css:''}
+  const {chatPayload}=await import('../src/server.ts')
+  const messages:Message[]=[{role:'user',content:prompt}]
+  const first=chatPayload(messages,doc)
+  assert.ok(first.tools.some(tool=>tool.function.name==='web_search'))
+  assert.ok(!first.tools.some(tool=>tool.function.name==='read_history'))
+  const results=[1,2,3].map(i=>({title:'Study '+i,url:'https://example.org/'+i,content:'Evidence '.repeat(2000)}))
+  messages.push({role:'assistant',tool_calls:[{function:{name:'web_search',arguments:{query:'AI productivity'}}}]},
+    {role:'tool',tool_name:'web_search',content:JSON.stringify({results})})
+  const second=chatPayload(messages,doc)
+  for (const {url} of results) assert.ok(second.messages.at(-1)!.content!.includes(url))
+  assert.ok(!second.tools.some(tool=>tool.function.name==='read_history'))
+})
+
+test('duplicate archive reads suspend lookup while distinct pages and new requests retain access',()=>{
+  const doc={html:'',css:''}
+  const messages:Message[]=[{role:'user',content:'Earlier decision. '.repeat(1500)},{role:'user',content:'Recall the decision.'}]
+  function read(offset:number){
+    const args={message:0,offset}
+    const result=readHistory(messages,args)
+    messages.push({role:'assistant',tool_calls:[{function:{name:'read_history',arguments:args}}]},
+      {role:'tool',tool_name:'read_history',content:result})
+  }
+  read(0)
+  read(640)
+  assert.ok(contextView(messages,doc).historyAvailable)
+  read(640)
+  assert.equal(contextView(messages,doc).historyAvailable,false)
+  messages.push({role:'user',content:'Check another page.'})
+  assert.ok(contextView(messages,doc).historyAvailable)
+})
+
+test('research reserves writing rounds and retains citations when large tool results leave the window',async()=>{
+  const {chatPayload}=await import('../src/server.ts')
+  const doc={html:'A'.repeat(50000),css:''}
+  const messages:Message[]=[{role:'user',content:'Research the barriers.'}]
+  const url='https://example.org/study'
+  for(let round=0;round<4;round++){
+    messages.push({role:'assistant',tool_calls:[{function:{name:'web_fetch',arguments:{url}}}]},
+      {role:'tool',tool_name:'web_fetch',content:JSON.stringify({title:'Study',content:'Training takes time. '.repeat(5000)})})
+  }
+  const view=contextView(messages,doc)
+  assert.ok(Buffer.byteLength(JSON.stringify(view))<11500)
+  assert.ok(view.research?.finish)
+  const payload=chatPayload(messages,doc)
+  assert.ok(payload.messages.at(-1)!.content!.includes(url))
+  assert.match(payload.messages.at(-1)!.content!,/Training takes time/)
+  assert.deepEqual(payload.tools.map(t=>t.function.name),['read_document','save_note','edit_document'])
+  messages.push({role:'assistant',tool_calls:[{function:{name:'edit_document',arguments:{field:'html',before:'x',after:'draft'}}}]},
+    {role:'tool',tool_name:'edit_document',content:'Edit applied'})
+  for(let i=0;i<2;i++) messages.push({role:'assistant',tool_calls:[{function:{name:'read_document',arguments:{}}}]},
+    {role:'tool',tool_name:'read_document',content:'Draft text'})
+  const finished=chatPayload(messages,doc)
+  assert.equal(finished.tools.length,0)
+  assert.match(finished.messages[0].content!,/already applied 1 document edit/)
+  messages.push({role:'user',content:'Research another topic.'})
+  assert.equal(contextView(messages,doc).research,undefined)
+})

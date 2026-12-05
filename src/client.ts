@@ -1,5 +1,5 @@
 import {edit,preview,record,type DocumentSource,type Revision} from './core.ts'
-import {contextView,readDocument,readHistory,workingNote,type Message} from './context.ts'
+import {contextView,researchReceipt,readDocument,readHistory,workingNote,type Message} from './context.ts'
 import 'markdown-it/dist/markdown-it.min.js'
 declare function markdownit(options:{html:boolean}):{disable(rule:string):{render(source:string):string}}
 const markdown=markdownit({html:false}).disable('image')
@@ -213,7 +213,12 @@ form.onsubmit=async e=>{
     for(let step=0;step<14;step++){
       let base={...doc}
       const archiveCount=messages.length
-      const message=await chat({view:contextView(messages,base,note)});messages.push(message)
+      const view=contextView(messages,base,note)
+      const receipt=researchReceipt(view)
+      if(receipt){
+        messages.push({role:'assistant',content:receipt});log('Assistant',receipt);return
+      }
+      const message=await chat({view});messages.push(message)
       if(!message.tool_calls?.length)return
       for(const {function:fn} of message.tool_calls){
         let result:string
@@ -221,8 +226,9 @@ form.onsubmit=async e=>{
         try{
           if(fn.name==='read_document'){base={...doc};result=readDocument(base,fn.arguments)}
           else if(fn.name==='save_note'){note=workingNote(fn.arguments as {note?:string});result='Note saved'}
-          else if(fn.name==='read_history')result=readHistory(messages,fn.arguments,archiveCount)
+          else if(fn.name==='read_history')result=view.historyAvailable ? readHistory(messages,fn.arguments,archiveCount) : 'History lookup unavailable. Continue the current request with the visible evidence and available tools.'
           else if(fn.name==='edit_document'){const next=edit(doc,base,fn.arguments);commit(next,'assistant edit');base=edit(base,base,fn.arguments);result='Edit applied'}
+          else if(['web_search','web_fetch'].includes(fn.name) && view.research?.finish)result='Research budget reached. Write using the collected evidence.'
           else if(['web_search','web_fetch'].includes(fn.name))result=JSON.stringify(await (await requestApi(fn.name,fn.arguments)).json())
           else throw Error('Unknown tool')
         }catch(err){result=String(err)}

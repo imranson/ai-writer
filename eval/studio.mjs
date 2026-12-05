@@ -1,5 +1,5 @@
-import {chatPayload} from '../src/server.ts'
-import {readDocument,readHistory,workingNote} from '../src/context.ts'
+import {modelPayload} from '../src/server.ts'
+import {contextView,researchReceipt,readDocument,readHistory,workingNote} from '../src/context.ts'
 import {edit} from '../src/core.ts'
 
 // Headless document tools. All cases start with a private in-memory document.
@@ -10,7 +10,10 @@ export async function runCase({model, prompt, doc, history = []}, request = fetc
   if (!process.env.OLLAMA_API_KEY && request === fetch) throw Error('Set OLLAMA_API_KEY to run the Studio adapter.')
   for (let turn = 0; turn < 14; turn++) {
     const archiveCount = messages.length
-    const payload = chatPayload(messages, doc, new Date('2026-01-01T00:00:00Z'), note)
+    const view = contextView(messages, doc, note)
+    const receipt = researchReceipt(view)
+    if (receipt) return {doc, reply:receipt, trace}
+    const payload = modelPayload(view, new Date('2026-01-01T00:00:00Z'))
     const response = await request('https://ollama.com/api/chat', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.OLLAMA_API_KEY},
@@ -26,6 +29,7 @@ export async function runCase({model, prompt, doc, history = []}, request = fetc
     for (const {function: call} of message.tool_calls) {
       let result
       try {
+        if (!payload.tools.some(tool => tool.function.name === call.name)) throw Error('Tool unavailable this round. Continue with the available tools.')
         if (call.name === 'read_document') result = readDocument(doc, call.arguments)
         else if (call.name === 'save_note') {note = workingNote(call.arguments); result = 'Note saved'}
         else if (call.name === 'read_history') result = readHistory(messages, call.arguments, archiveCount)
