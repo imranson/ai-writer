@@ -21,3 +21,16 @@ The server sends fresh HTML on every visit and content-addressed JavaScript and 
 ## Tests
 
 Run `npm test`. Tests use a simulated Ollama upstream. Browser integration tests use Chrome or Chromium when installed. Set CHROME_BIN to select the executable.
+
+## Model and harness evals
+
+Run `npm run eval -- --list` to see the four writing tasks. With `OLLAMA_API_KEY` set, run the same suite for each setup and save its JSON report:
+
+```sh
+npm run --silent eval -- --model "$MODEL_A" > baseline.json
+npm run --silent eval -- --model "$MODEL_B" > candidate.json
+```
+
+Set MODEL_A and MODEL_B to the Ollama model names you want to compare. To compare harnesses, hold the model fixed and add `--harness ./path/to/adapter.mjs` after the npm argument separator. The adapter exports an async `runCase({model, prompt, doc})` function returning `{doc, reply, trace?}`. Both input and output documents have string fields `html` and `css`. Each case starts a fresh conversation and document.
+
+The built-in headless adapter uses Studio’s system prompt, tool schemas, and exact-passage editor. It uses a fixed clock, requests complete replies, and returns tool errors for web requests. The cases grade final HTML and CSS exactly, plus the requested reply in the read-only case. They cover scoped copy editing, repeated text, coordinated HTML/CSS changes, and extracting facts. The report includes checks, outputs, elapsed time, and any adapter errors. A failed check or adapter error produces exit code 1. Compare individual cases as well as the pass count. These four checks measure instruction following and source preservation, not subjective prose quality.
