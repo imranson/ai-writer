@@ -41,7 +41,7 @@ test('runner grades adapters and distinguishes failed checks from run errors', a
   const success = invoke()
   assert.equal(success.status, 0, success.stderr)
   const report = JSON.parse(success.stdout)
-  assert.equal(report.suiteVersion, 2)
+  assert.equal(report.suiteVersion, 3)
   assert.equal(report.passed, cases.length)
 
   // Each fixture completes the main task but violates one explicit requirement.
@@ -54,10 +54,10 @@ test('runner grades adapters and distinguishes failed checks from run errors', a
   assert.equal(nearMisses.status, 1)
   assert.deepEqual(JSON.parse(nearMisses.stdout).results.map(({checks}) =>
     Object.keys(checks).filter(key => !checks[key])
-  ), [['reply'], ['html'], ['css'], ['reply']])
+  ), [['reply'], ['html'], ['css'], ['reply'], []])
 
   await writeFile(harness, 'export function runCase({doc,prompt}) { if(prompt.includes("Draft minutes")) throw Error("offline"); return {doc,reply:"wrong"} }')
   const failure = invoke()
   assert.equal(failure.status, 1)
-  assert.deepEqual(JSON.parse(failure.stdout).results.map(r => r.status), ['error','fail','fail','fail'])
+  assert.deepEqual(JSON.parse(failure.stdout).results.map(r => r.status), ['error','fail','fail','fail','fail'])
 })

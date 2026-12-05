@@ -64,6 +64,12 @@ const sortedQueue = queue.replace(/<ol>[\s\S]*?<\/ol>/, `<ol>
 <li>Notes | 5 July | after: none</li>
 <li>Letter | undated | after: none</li>
 </ol>`)
+const register = Array.from({length:1600}, (_,i) => '<p>Record '+i+' | label: Provisional</p>').join('\n')
+const correspondence = Array.from({length:160}, (_,i) => [
+  {role:'user', content:i===37 ? 'Editorial decision for the atlas: record 812 should carry the label Copper Finch.' : 'Keep the spelling for catalogue entry '+i+' as supplied.'},
+  {role:'assistant', content:'Understood.'}
+]).flat()
+
 export const cases = [
   {
     id: 'copy-edit',
@@ -90,5 +96,12 @@ export const cases = [
     prompt: 'Without editing the print allocation, reconcile the baseline with the approved amendments. Apply the reading-room reserve and then the transfer. Report the final desk balances in descending order. Reply only in this format: Desk balance, Desk balance, Desk balance (use digits).',
     expected: {html: ledger, css: style},
     reply: 'West 93, North 92, East 88'
+  },
+  {
+    id: 'archived-decision',
+    history: correspondence,
+    doc: {html: register, css: style},
+    prompt: 'Apply our earlier editorial decision for the atlas. Update only the specified record label and preserve all other source exactly.',
+    expected: {html: register.replace('Record 812 | label: Provisional','Record 812 | label: Copper Finch'), css: style}
   }
 ]
