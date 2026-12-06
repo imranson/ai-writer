@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Folio — Writing workspace</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark" aria-hidden="true">F</span>Folio
+      </div>
+      <span class="divider"></span><span>Workspace</span>
+      <div class="actions">
+        <button id="documents">Documents</button
+        ><button id="export">Export PDF</button>
+      </div>
+    </header>
+    <main>
+      <section class="editor">
+        <div class="bar">
+          <select id="format" aria-label="Paragraph style">
+            <option value="p">Paragraph</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option></select
+          ><i></i><button data-command="bold" title="Bold"><b>B</b></button
+          ><button data-command="italic" title="Italic"><em>I</em></button
+          ><button data-command="underline" title="Underline"><u>U</u></button
+          ><i></i
+          ><button data-command="insertUnorderedList" title="Bulleted list">
+            ☷</button
+          ><button id="undo" title="Undo last saved change">↶ Undo</button>
+        </div>
+        <div class="canvas">
+          <article>
+            <input
+              id="title"
+              aria-label="Document title"
+              maxlength="300"
+              placeholder="Untitled document"
+            /><iframe
+              id="page"
+              title="Document body"
+              sandbox="allow-same-origin allow-modals"
+            ></iframe>
+          </article>
+        </div>
+        <footer>
+          <span id="status" role="status">Opening workspace…</span
+          ><span id="words">0 words</span>
+        </footer>
+      </section>
+      <aside>
+        <div class="assistant-head">
+          <span class="spark" aria-hidden="true">✦</span
+          ><strong>Writing assistant</strong
+          ><button
+            id="clear-context"
+            disabled
+            title="Start fresh on the next message. Earlier chat stays visible."
+          >
+            Clear context
+          </button>
+        </div>
+        <div id="thread" role="log">
+          <div id="intro">
+            <div class="large-spark" aria-hidden="true">✦</div>
+            <h2>What are we writing?</h2>
+            <p>Draft, revise, or research with your assistant.</p>
+            <button class="suggest">Draft an outline</button
+            ><button class="suggest">Improve this draft</button
+            ><button class="suggest">Research a topic</button>
+          </div>
+        </div>
+        <form id="compose">
+          <div
+            id="usage"
+            role="status"
+            title="Prompt plus generated tokens in the last completed model call. A dash means no measurement is available."
+          ></div>
+          <textarea
+            id="prompt"
+            aria-label="Message the assistant"
+            placeholder="Ask the assistant…"
+            rows="2"
+            maxlength="50000"
+          ></textarea>
+          <div class="compose-row">
+            <span id="model"></span
+            ><button id="send" title="Send message" aria-label="Send message">
+              ↑
+            </button>
+          </div>
+        </form>
+      </aside>
+    </main>
+    <dialog id="library">
+      <div class="dialog-head">
+        <h2>Documents</h2>
+        <button class="close" aria-label="Close documents">×</button>
+      </div>
+      <button id="create">＋ New document</button>
+      <div id="items"></div>
+    </dialog>
+    <dialog id="conflict">
+      <h2>Resolve overlapping edits</h2>
+      <p>
+        Your draft and the saved document changed in the same place. Choose
+        which version to keep.
+      </p>
+      <button id="mine">Keep my draft</button
+      ><button id="latest">Use saved version</button>
+    </dialog>
+    <script type="module" src="/app.ts"></script>
+  </body>
+</html>

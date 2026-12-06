@@ -1,0 +1,183 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { app } from "../src/server.ts";
+import { Store } from "../src/store.ts";
+import { defaultModel } from "../src/agent.ts";
+test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, persistence and undo", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "folio-")),
+    file = join(dir, "test.sqlite"),
+    store = new Store(file);
+  let round = 0;
+  const seen: string[] = [];
+  const server = app(store, {
+    apiKey: "fixture",
+    request: async (url, opt) => {
+      const name = String(url).split("/").pop()!;
+      seen.push(name);
+      assert.equal(
+        (opt!.headers as Record<string, string>).Authorization,
+        "Bearer fixture",
+      );
+      const b = JSON.parse(String(opt!.body));
+      if (name !== "chat") {
+        assert.ok(b.query || b.url);
+        return Response.json({ summary: "source material" });
+      }
+      assert.equal(b.model, defaultModel);
+      assert.match(b.messages[0].content, /Current UTC datetime: \d{4}/);
+      assert.deepEqual(
+        b.tools.map((t: { function: { name: string } }) => t.function.name),
+        [
+          "read_document",
+          "edit_document",
+          "web_search",
+          "web_fetch",
+          "clear_context",
+        ],
+      );
+      const call = (name: string, args: object) => ({
+        function: { name, arguments: args },
+      });
+      round++;
+      if (round === 1) {
+        await api(path, "PUT", { ...d, title: "Human title" });
+        return chunk({
+          tool_calls: [
+            call("read_document", {}),
+            call("web_search", { query: "topic" }),
+            call("web_fetch", { url: "https://example.com" }),
+          ],
+        });
+      }
+      if (round === 2) {
+        assert.ok(
+          b.messages.some(
+            (m: { tool_name?: string; content: string }) =>
+              m.tool_name === "web_fetch" &&
+              m.content.includes("source material"),
+          ),
+        );
+        return chunk({
+          tool_calls: [
+            call("edit_document", {
+              revision: 0,
+              html: "<p>Assistant text</p>",
+              css: "p{color:green}",
+            }),
+          ],
+        });
+      }
+      return new Response(
+        '{"message":{"content":"**All"}}\n{"message":{"content":" done**"},"done":true}\n',
+      );
+    },
+  });
+  function chunk(message: object) {
+    return new Response(JSON.stringify({ message, done: true }) + "\n");
+  }
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const html = await fetch(origin);
+  assert.equal(html.headers.get("cache-control"), "no-cache");
+  for (const [, asset] of (await html.text()).matchAll(
+    /(?:href|src)="(\/assets\/[^"]+)"/g,
+  )) {
+    const res = await fetch(origin + asset);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control")!, /immutable/);
+  }
+  const w = await fetch(origin + "/api/workspace"),
+    cookie = w.headers.get("set-cookie")!.split(";")[0];
+  function api(path: string, method = "GET", data?: unknown) {
+    return fetch(origin + path, {
+      method,
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  }
+  const path = "/api/docs/" + (await w.json()).docs[0].id,
+    d = (await (await api(path)).json()).doc;
+  assert.equal((await api("/api/docs", "POST")).status, 201);
+  const other = await fetch(origin + "/api/workspace");
+  assert.equal(
+    (
+      await fetch(origin + path, {
+        headers: { cookie: other.headers.get("set-cookie")!.split(";")[0] },
+      })
+    ).status,
+    404,
+  );
+  const stream = await api(path + "/chat", "POST", {
+    prompt: "Research and edit",
+  });
+  const events = (await stream.text())
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.equal(events.at(-1).type, "done");
+  assert.equal(
+    events
+      .filter((e) => e.type === "text")
+      .map((e) => e.text)
+      .join(""),
+    "**All done**",
+  );
+  assert.equal(events.filter((e) => e.type === "activity").length, 4);
+  assert.deepEqual(seen, ["chat", "web_search", "web_fetch", "chat", "chat"]);
+  const result = await (await api(path)).json();
+  assert.equal(result.doc.title, "Human title");
+  assert.match(result.doc.html, /Assistant text/);
+  assert.equal(result.history.at(-1).content, "**All done**");
+  const undone = await (
+    await api(path + "/undo", "POST", { revision: result.doc.revision })
+  ).json();
+  assert.equal(undone.title, "Human title");
+  assert.equal(undone.html, "");
+  assert.equal(undone.css, "");
+  const reopened = new Store(file);
+  assert.equal(
+    reopened.db.prepare("SELECT count(*) AS n FROM docs").get()?.n,
+    3,
+  );
+  reopened.db.close();
+});
+test("service password gates API and assets, health stays available and cross-site writes fail", async (t) => {
+  const store = new Store(),
+    server = app(store, { password: "testing", secure: true });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  t.after(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    store.db.close();
+  });
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  assert.equal((await fetch(origin + "/health")).status, 200);
+  for (const path of ["/", "/api/workspace"])
+    assert.equal((await fetch(origin + path)).status, 401);
+  const headers = {
+    authorization: "Basic " + Buffer.from("user:testing").toString("base64"),
+  };
+  const workspace = await fetch(origin + "/api/workspace", { headers });
+  assert.match(workspace.headers.get("set-cookie")!, /Secure/);
+  assert.equal(
+    (
+      await fetch(origin + "/api/docs", {
+        method: "POST",
+        headers: {
+          ...headers,
+          origin: "https://example.org",
+          cookie: workspace.headers.get("set-cookie")!,
+        },
+      })
+    ).status,
+    403,
+  );
+});

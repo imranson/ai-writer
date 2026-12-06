@@ -1,0 +1,27 @@
+{
+  "name": "folio-writer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build web --outDir ../dist --emptyOutDir",
+    "start": "node src/main.ts",
+    "test": "npm run build && node --test tests/*.test.ts",
+    "test:browser": "npm run build && node --test tests/browser.ts",
+    "eval": "node eval/run.ts"
+  },
+  "dependencies": {
+    "markdown-it": "14.3.3",
+    "sanitize-html": "2.18.2"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/sanitize-html": "2.16.2",
+    "playwright-core": "1.60.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}
