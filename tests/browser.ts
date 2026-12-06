@@ -22,7 +22,7 @@ test("visual editing, concurrent assistant edit, streaming Markdown, undo, PDF, 
                 {
                   function: {
                     name: "edit_document",
-                    arguments: { revision: 1, css: "p {color:green}" },
+                    arguments: { revision: 1, field: "css", start: 0, removed: "", added: "p {color:green}" },
                   },
                 },
               ],

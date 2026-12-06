@@ -1,3 +1,4 @@
+import { calculate } from "./math.ts";
 import {
   capacityFor,
   usedTokens,
@@ -46,13 +47,9 @@ function tool(
   };
 }
 export const tools = [
-  tool("read_document", "Read the current title, HTML, CSS and revision.", {}),
-  tool(
-    "edit_document",
-    "Replace any supplied fields based on the revision you read. Supply complete HTML or CSS for changed fields.",
-    { revision: "integer", title: "string", html: "string", css: "string" },
-    ["revision"],
-  ),
+  tool("read_document", "Read a slice of title, html or css. Offsets are zero-based UTF-16 units, end exclusive. Defaults to the next 4000 units from start (default 0). Use returned end to continue.", { field: "string", start: "integer", end: "integer" }, ["field"]),
+  tool("edit_document", "Apply one diff to title, html or css at the given revision. At start (zero-based UTF-16 offset), replace the exact removed text with added text. Use empty removed for insertion or empty added for deletion.", { revision: "integer", field: "string", start: "integer", removed: "string", added: "string" }),
+  tool("calculate", "Evaluate a numeric math expression with + - * / % ^, parentheses, pi, e and math functions such as sqrt, log, sin (radians), max or pow.", { expression: "string" }),
   tool("web_search", "Search the web with Ollama.", { query: "string" }),
   tool("web_fetch", "Fetch a web page with Ollama.", { url: "string" }),
   tool(
@@ -89,7 +86,7 @@ export async function runAgent(opts: {
         (opts.now ?? new Date()).toISOString() +
         (opts.harness === "read-first"
           ? " Use read_document to inspect the document."
-          : "\nCurrent document: " + JSON.stringify(doc)),
+          : "\nCurrent document: " + JSON.stringify({ title: doc.title, revision: doc.revision, htmlLength: doc.html.length, cssLength: doc.css.length }) + ". Use read_document for content."),
     },
     ...store.activeHistory(id),
     { role: "user", content: opts.prompt },
@@ -185,6 +182,7 @@ export async function runAgent(opts: {
         }
         activity(
           ({
+            calculate: "Calculating",
             read_document: "Reading document",
             edit_document: "Editing document",
             web_search: "Searching the web",
@@ -194,18 +192,33 @@ export async function runAgent(opts: {
         );
         let result: unknown;
         try {
-          if (name === "read_document") result = store.get(owner, id);
-          else if (name === "edit_document") {
-            const rev = a.revision;
-            if (typeof rev !== "number" || !Number.isInteger(rev))
-              throw Error("Pass the integer revision from read_document");
+          const field = a.field;
+          if ((name === "read_document" || name === "edit_document") &&
+              field !== "title" && field !== "html" && field !== "css")
+            throw Error("Choose field title, html or css");
+          if (name === "calculate") result = calculate(a.expression);
+          else if (name === "read_document") {
+            const current = store.get(owner, id);
+            const text = current[field as "title" | "html" | "css"];
+            const start = a.start === undefined ? 0 : a.start;
+            if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > text.length)
+              throw Error("Invalid start offset");
+            const limit = a.end === undefined ? start + 4000 : a.end;
+            if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < start || limit > start + 4000)
+              throw Error("Use an end offset within 4000 units of start");
+            const end = Math.min(text.length, limit);
+            result = { revision: current.revision, field, start, end, length: text.length, text: text.slice(start, end) };
+          } else if (name === "edit_document") {
+            const { revision: rev, start, removed, added } = a;
+            if (typeof rev !== "number" || !Number.isSafeInteger(rev))
+              throw Error("Pass the revision from read_document");
             const base = store.version(id, rev);
-            const next = { ...base };
-            for (const k of ["title", "html", "css"] as const)
-              if (k in a) {
-                if (typeof a[k] !== "string") throw Error("Invalid " + k);
-                next[k] = a[k];
-              }
+            const key = field as "title" | "html" | "css";
+            const text = base[key];
+            if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > text.length ||
+                typeof removed !== "string" || typeof added !== "string" || !text.startsWith(removed, start))
+              throw Error("Diff does not match this revision. Read the range and retry.");
+            const next = { ...base, [key]: text.slice(0, start) + added + text.slice(start + removed.length) };
             const updated = store.save(owner, id, rev, next);
             emit({ type: "document", doc: updated });
             result = { revision: updated.revision };

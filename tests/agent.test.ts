@@ -24,18 +24,18 @@ test("agent can recover from a stale tool edit and preserves concurrent user wor
       turn++;
       if (turn === 1)
         return Response.json(
-          call("edit_document", { revision: 0, title: "Old idea" }),
+          call("edit_document", { revision: 0, field: "title", start: 0, removed: doc.title, added: "Old idea" }),
         );
       if (turn === 2) {
         assert.match(messages.at(-1).content, /overlap/);
-        return Response.json(call("read_document", {}));
+        return Response.json(call("read_document", { field: "title" }));
       }
       if (turn === 3) {
-        assert.equal(JSON.parse(messages.at(-1).content).title, newer.title);
+        assert.equal(JSON.parse(messages.at(-1).content).text, newer.title);
         return Response.json(
           call("edit_document", {
             revision: newer.revision,
-            html: "<p>New idea</p>",
+            field: "html", start: 0, removed: "", added: "<p>New idea</p>",
           }),
         );
       }
@@ -72,4 +72,53 @@ test("interrupted provider stream surfaces failure, retains partial answer, and 
   );
   assert.ok(events.every((e) => e.type !== "done"));
   store.db.close();
+});
+
+test("paged reads, exact diffs and calculations flow through the tool loop", async () => {
+  const store = new Store();
+  const doc = store.create("u");
+  const html = "a".repeat(4050) + "violet.";
+  const initial = store.save("u", doc.id, 0, { ...doc, html });
+  const calls = [
+    ["read_document", { field: "html" }],
+    ["read_document", { field: "html", start: 4050, end: 4056 }],
+    ["edit_document", { revision: initial.revision, field: "html", start: 4050, removed: "orange", added: "red" }],
+    ["edit_document", { revision: initial.revision, field: "html", start: 4050, removed: "violet", added: "indigo" }],
+    ["calculate", { expression: "-2^2 + sqrt(81) * 2^3^2" }],
+    ["read_document", { field: "html", start: 0, end: 4001 }],
+    ["read_document", { field: "html", start: html.length }],
+    ["edit_document", { revision: initial.revision + 1, field: "html", start: 4050, removed: "", added: "✨" }],
+    ["edit_document", { revision: initial.revision + 2, field: "html", start: 4051, removed: "indigo", added: "" }],
+  ] as const;
+  const results: ReturnType<typeof JSON.parse>[] = [];
+  let round = 0;
+  try {
+    await runAgent({
+      store, owner: "u", id: doc.id, apiKey: "mock", prompt: "Edit and calculate", emit() {},
+      request: async (_url, init) => {
+        const { messages } = JSON.parse(String(init?.body));
+        assert.ok(!messages[0].content.includes(html));
+        if (round) results.push(JSON.parse(messages.at(-1).content));
+        const call = calls[round++];
+        return Response.json({ done: true, message: call
+          ? { tool_calls: [{ function: { name: call[0], arguments: call[1] } }] }
+          : { content: "Done" } });
+      },
+    });
+    assert.equal(results[0].text.length, 4000);
+    assert.equal(results[1].text, "violet");
+    assert.match(results[2].error, /does not match/);
+    assert.equal(results[3].revision, initial.revision + 1);
+    assert.equal(results[4], 4604);
+    assert.match(results[5].error, /4000/);
+    assert.deepEqual(results[6], {
+      revision: initial.revision + 1, field: "html", start: html.length,
+      end: html.length, length: html.length, text: "",
+    });
+    assert.equal(results[7].revision, initial.revision + 2);
+    assert.equal(results[8].revision, initial.revision + 3);
+    assert.equal(store.get("u", doc.id).html, "a".repeat(4050) + "✨.");
+  } finally {
+    store.db.close();
+  }
 });

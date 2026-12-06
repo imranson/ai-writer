@@ -34,6 +34,7 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
         [
           "read_document",
           "edit_document",
+          "calculate",
           "web_search",
           "web_fetch",
           "clear_context",
@@ -47,7 +48,7 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
         await api(path, "PUT", { ...d, title: "Human title" });
         return chunk({
           tool_calls: [
-            call("read_document", {}),
+            call("read_document", { field: "title" }),
             call("web_search", { query: "topic" }),
             call("web_fetch", { url: "https://example.com" }),
           ],
@@ -65,8 +66,7 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
           tool_calls: [
             call("edit_document", {
               revision: 0,
-              html: "<p>Assistant text</p>",
-              css: "p{color:green}",
+              field: "html", start: 0, removed: "", added: "<p>Assistant text</p>",
             }),
           ],
         });
@@ -180,4 +180,81 @@ test("service password gates API and assets, health stays available and cross-si
     ).status,
     403,
   );
+});
+
+test("failed replies release the document and context resets only after a reply ends", async (t) => {
+  const store = new Store();
+  const gate = Promise.withResolvers<void>();
+  let attempts = 0;
+  const server = app(store, {
+    apiKey: "fixture",
+    request: async () => {
+      if (++attempts === 1) {
+        await gate.promise;
+        return new Response("temporarily unavailable", { status: 503 });
+      }
+      return Response.json({ done: true, message: { content: "Recovered" }, prompt_eval_count: 20, eval_count: 1 });
+    },
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    gate.resolve();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.db.close();
+  });
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const workspace = await fetch(origin + "/api/workspace");
+  const cookie = workspace.headers.get("set-cookie")!.split(";")[0];
+  const { docs: [doc] } = await workspace.json();
+  const url = origin + "/api/docs/" + doc.id;
+  const headers = { cookie };
+  const post = (action: string, body?: string) =>
+    fetch(url + "/" + action, { method: "POST", headers, body });
+  const chat = () => post("chat", JSON.stringify({ prompt: "Hello" }));
+
+  const reply = await chat();
+  assert.equal((await chat()).status, 409);
+  assert.equal((await post("clear-context")).status, 409);
+  gate.resolve();
+  const failure = await reply.json();
+  assert.equal(failure.type, "error");
+  assert.match(failure.text, /503/);
+
+  const retry = await chat();
+  const events = (await retry.text()).trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(events.map(event => event.type), ["text", "usage", "done"]);
+  assert.equal(events[0].text, "Recovered");
+  assert.equal(events[1].usage.used, 21);
+  const reset = await post("clear-context");
+  assert.equal(reset.status, 200);
+  assert.equal((await reset.json()).used, null);
+  assert.equal(store.activeHistory(doc.id).length, 0);
+  assert.ok(store.history(doc.id).some(message => message.content === "Recovered"));
+});
+
+test("malformed requests and failed saves preserve the last committed document", async (t) => {
+  const store = new Store();
+  const server = app(store);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    store.db.close();
+  });
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const workspace = await fetch(origin + "/api/workspace");
+  const headers = { cookie: workspace.headers.get("set-cookie")!.split(";")[0] };
+  const { docs: [doc] } = await workspace.json();
+  const url = origin + "/api/docs/" + doc.id;
+  const read = async () => (await (await fetch(url, { headers })).json()).doc;
+  const initial = await read();
+  const save = (body: string) => fetch(url, { method: "PUT", headers, body });
+  for (const body of ["{", "null", JSON.stringify({ ...initial, title: "x".repeat(301) }),
+    JSON.stringify({ ...initial, revision: -1 })]) {
+    assert.equal((await save(body)).status, 400);
+  }
+  assert.equal((await save(JSON.stringify({ ...initial, revision: 999 }))).status, 409);
+  assert.deepEqual(await read(), initial);
+  assert.equal((await save(JSON.stringify({ ...initial, title: "Recovered draft" }))).status, 200);
+  assert.equal((await read()).revision, initial.revision + 1);
 });

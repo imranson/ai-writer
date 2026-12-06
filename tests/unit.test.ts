@@ -102,3 +102,19 @@ test("only fingerprinted public bundles receive immutable cache headers", () => 
   ])
     assert.equal(assetRoute(path), undefined);
 });
+
+test("duplicate saves and undo on an empty history do not create revisions", () => {
+  const store = new Store();
+  try {
+    const original = store.create("u");
+    assert.deepEqual(store.undo("u", original.id, 0), original);
+    const edit = { ...original, html: "<p>Saved once</p>" };
+    const committed = store.save("u", original.id, 0, edit);
+    assert.deepEqual(store.save("u", original.id, 0, edit), committed);
+    const restored = store.undo("u", original.id, committed.revision);
+    assert.equal(restored.html, original.html);
+    assert.equal(restored.canUndo, false);
+  } finally {
+    store.db.close();
+  }
+});

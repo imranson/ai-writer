@@ -34,12 +34,13 @@ HTML entry pages revalidate on each visit. The build creates content-hashed Java
 
 ## Agent and evaluations
 
-The production harness gives the model the UTC datetime, current document, conversation, and five tools. It streams the reply and runs tool calls until the model finishes or the user stops it. Web requests go through Ollama's hosted endpoints. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling) · [Ollama web search and fetch](https://docs.ollama.com/capabilities/web-search)
+The production harness gives the model the UTC datetime, document metadata, conversation, and six tools. It streams the reply and runs tool calls until the model finishes or the user stops it. Web requests go through Ollama's hosted endpoints. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling) · [Ollama web search and fetch](https://docs.ollama.com/capabilities/web-search)
 
 | Tool | Operation |
 | --- | --- |
-| `read_document` | Return the current revision, title, HTML and CSS |
-| `edit_document` | Update supplied fields against a specified revision |
+| `read_document` | Read up to 4,000 UTF-16 units of one field and return the revision and offsets |
+| `edit_document` | Apply a revision-based insertion, deletion, or replacement at a field offset |
+| `calculate` | Evaluate a real-valued numeric expression |
 | `web_search` | Search by query |
 | `web_fetch` | Retrieve a page by URL |
 | `clear_context` | End the turn and start fresh for the next message in this document |
@@ -48,7 +49,7 @@ The assistant can clear its own context, or you can select **Clear context** in 
 
 **Last context** shows prompt plus generated tokens from the last completed model call, including intermediate tool rounds. The assistant also receives this reading. A dash means no measurement is available. The default model’s percentage uses its published 1M-token window. Set `OLLAMA_CONTEXT_WINDOW` to the effective window in tokens for a custom deployment. For other models without a configured window, the indicator shows the measured count alone. [Ollama chat metrics](https://docs.ollama.com/api/chat) · [Default model capacity](https://ollama.com/library/deepseek-v4.1-flash:1017-cloud)
 
-Run the live evaluation matrix with a configured Ollama key. Each case runs in its own temporary in-memory database. The production `document` harness starts with the document in context. The `read-first` harness asks the model to inspect it with a tool.
+Run the live evaluation matrix with a configured Ollama key. Each case runs in its own temporary in-memory database. The production `document` harness starts with the title, revision, and field lengths in context. The `read-first` harness asks the model to inspect it with a tool.
 
 ```sh
 npm run eval
