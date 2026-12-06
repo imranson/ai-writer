@@ -34,11 +34,12 @@ HTML entry pages revalidate on each visit. The build creates content-hashed Java
 
 ## Agent and evaluations
 
-The production harness gives the model the UTC datetime, document metadata, conversation, and six tools. It streams the reply and runs tool calls until the model finishes or the user stops it. Web requests go through Ollama's hosted endpoints. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling) · [Ollama web search and fetch](https://docs.ollama.com/capabilities/web-search)
+The production harness gives the model the UTC datetime, document metadata, conversation, and seven tools. It streams the reply and runs tool calls until the model finishes or the user stops it. Web requests go through Ollama's hosted endpoints. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling) · [Ollama web search and fetch](https://docs.ollama.com/capabilities/web-search)
 
 | Tool | Operation |
 | --- | --- |
 | `read_document` | Read up to 4,000 UTF-16 units of one field and return the revision and offsets |
+| `find_document` | Locate literal text in title, HTML or CSS and return paged match offsets. Narrow by range or case sensitivity and request short surrounding snippets. |
 | `edit_document` | Apply a revision-based insertion, deletion, or replacement at a field offset |
 | `calculate` | Evaluate a real-valued numeric expression |
 | `web_search` | Search by query |

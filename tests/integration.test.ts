@@ -33,6 +33,7 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
         b.tools.map((t: { function: { name: string } }) => t.function.name),
         [
           "read_document",
+          "find_document",
           "edit_document",
           "calculate",
           "web_search",

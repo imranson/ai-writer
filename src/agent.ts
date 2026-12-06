@@ -1,3 +1,4 @@
+import { findDocument } from "./find.ts";
 import { calculate } from "./math.ts";
 import {
   capacityFor,
@@ -48,6 +49,12 @@ function tool(
 }
 export const tools = [
   tool("read_document", "Read a slice of title, html or css. Offsets are zero-based UTF-16 units, end exclusive. Defaults to the next 4000 units from start (default 0). Use returned end to continue.", { field: "string", start: "integer", end: "integer" }, ["field"]),
+  tool(
+    "find_document",
+    "Locate non-overlapping literal matches in raw title, html or css. Returns revision and zero-based UTF-16 start/end offsets (end exclusive) for read_document or edit_document. Optional start/end restrict the search range. caseSensitive defaults to true. limit is 1–20 (default 8). context adds up to 40 units on each side (default 0). Continue with start=nextStart until null.",
+    { field: "string", query: "string", caseSensitive: "boolean", start: "integer", end: "integer", limit: "integer", context: "integer" },
+    ["field", "query"],
+  ),
   tool("edit_document", "Apply one diff to title, html or css at the given revision. At start (zero-based UTF-16 offset), replace the exact removed text with added text. Use empty removed for insertion or empty added for deletion.", { revision: "integer", field: "string", start: "integer", removed: "string", added: "string" }),
   tool("calculate", "Evaluate a numeric math expression with + - * / % ^, parentheses, pi, e and math functions such as sqrt, log, sin (radians), max or pow.", { expression: "string" }),
   tool("web_search", "Search the web with Ollama.", { query: "string" }),
@@ -86,7 +93,7 @@ export async function runAgent(opts: {
         (opts.now ?? new Date()).toISOString() +
         (opts.harness === "read-first"
           ? " Use read_document to inspect the document."
-          : "\nCurrent document: " + JSON.stringify({ title: doc.title, revision: doc.revision, htmlLength: doc.html.length, cssLength: doc.css.length }) + ". Use read_document for content."),
+          : "\nCurrent document: " + JSON.stringify({ title: doc.title, revision: doc.revision, htmlLength: doc.html.length, cssLength: doc.css.length }) + ". Use find_document to locate passages and read_document for content."),
     },
     ...store.activeHistory(id),
     { role: "user", content: opts.prompt },
@@ -184,19 +191,22 @@ export async function runAgent(opts: {
           ({
             calculate: "Calculating",
             read_document: "Reading document",
+            find_document: "Searching document",
             edit_document: "Editing document",
             web_search: "Searching the web",
             web_fetch: "Fetching page",
           }[name] ?? name) +
-            (a.query || a.url ? " · " + String(a.query ?? a.url) : ""),
+            (name !== "find_document" && (a.query || a.url) ? " · " + String(a.query ?? a.url) : ""),
         );
         let result: unknown;
         try {
           const field = a.field;
-          if ((name === "read_document" || name === "edit_document") &&
+          if ((name === "read_document" || name === "find_document" || name === "edit_document") &&
               field !== "title" && field !== "html" && field !== "css")
             throw Error("Choose field title, html or css");
           if (name === "calculate") result = calculate(a.expression);
+          else if (name === "find_document")
+            result = findDocument(store.get(owner, id), field as "title" | "html" | "css", a);
           else if (name === "read_document") {
             const current = store.get(owner, id);
             const text = current[field as "title" | "html" | "css"];
@@ -211,7 +221,7 @@ export async function runAgent(opts: {
           } else if (name === "edit_document") {
             const { revision: rev, start, removed, added } = a;
             if (typeof rev !== "number" || !Number.isSafeInteger(rev))
-              throw Error("Pass the revision from read_document");
+              throw Error("Pass the revision from read_document or find_document");
             const base = store.version(id, rev);
             const key = field as "title" | "html" | "css";
             const text = base[key];

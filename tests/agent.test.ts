@@ -122,3 +122,55 @@ test("paged reads, exact diffs and calculations flow through the tool loop", asy
     store.db.close();
   }
 });
+
+test("find pages through a long field and supplies exact read and edit positions", async () => {
+  const store = new Store();
+  const doc = store.create("u");
+  const prefix = "🌱".repeat(3000);
+  const html = prefix + "[Draft] [DRAFT] [Draft]";
+  const initial = store.save("u", doc.id, 0, { ...doc, html });
+  const search = { field: "html", query: "[draft]", caseSensitive: false, limit: 1 };
+  let round = 0;
+  let position = 0;
+  let revision = 0;
+  const call = (name: string, args: object) => Response.json({
+    done: true, message: { tool_calls: [{ function: { name, arguments: args } }] },
+  });
+  try {
+    await runAgent({
+      store, owner: "u", id: doc.id, apiKey: "mock", prompt: "Publish the second draft", emit() {},
+      request: async (_url, init) => {
+        const { messages } = JSON.parse(String(init?.body));
+        if (round++ === 0) return call("find_document", search);
+        const result = JSON.parse(messages.at(-1).content);
+        if (round === 2) {
+          assert.deepEqual(result.matches, [{ start: prefix.length, end: prefix.length + 7 }]);
+          assert.equal(result.nextStart, prefix.length + 8);
+          return call("find_document", { ...search, start: result.nextStart, end: result.nextStart + 8, context: 2 });
+        }
+        if (round === 3) {
+          assert.equal(result.revision, initial.revision);
+          assert.equal(result.nextStart, null);
+          const [hit] = result.matches;
+          assert.equal(hit.before, "");
+          assert.equal(hit.after, " ");
+          position = hit.start;
+          revision = result.revision;
+          return call("read_document", { field: result.field, start: position, end: hit.end });
+        }
+        if (round === 4) {
+          assert.equal(result.text, "[DRAFT]");
+          return call("edit_document", { field: "html", revision, start: position, removed: result.text, added: "[Live]" });
+        }
+        if (round === 5) return call("find_document", { field: "html", query: "[draft]" });
+        assert.equal(result.revision, initial.revision + 1);
+        assert.deepEqual(result.matches, []);
+        assert.equal(result.nextStart, null);
+        return Response.json({ done: true, message: { content: "Done" } });
+      },
+    });
+    assert.equal(store.get("u", doc.id).html, prefix + "[Draft] [Live] [Draft]");
+  } finally {
+    store.db.close();
+  }
+});
