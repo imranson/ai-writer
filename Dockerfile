@@ -1,9 +1,15 @@
-FROM node:22-alpine
+FROM node:22-bookworm-slim AS build
 WORKDIR /app
-COPY --chown=node:node package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY --chown=node:node src ./src
-RUN mkdir -p /app/data && chown node:node /app/data
-USER node
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build && npm prune --omit=dev
+
+FROM node:22-bookworm-slim
+WORKDIR /app
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/dist ./dist
+COPY --from=build /app/src ./src
+COPY package.json ./
 ENV NODE_ENV=production
-CMD ["npm","start"]
+CMD ["node","src/main.ts"]

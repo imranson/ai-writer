@@ -1,58 +1,68 @@
-# Margin writing studio
+# Folio
 
-A TypeScript writing desk with editable HTML and CSS, a live preview, and an Ollama Cloud writing assistant. Requires Node 22.19 or newer. Run `npm ci` to install dependencies.
+A compact TypeScript writing workspace for Ollama Cloud. Write directly on the page while the assistant streams Markdown, searches the web, fetches sources, or changes the document. Each document has its own conversation and SQLite revision history.
 
 ## Run locally
 
-Set `OLLAMA_API_KEY` in the project-root `.env` file or export it in your shell. Run `npm run dev` and open http://localhost:3000. Editing app source files restarts the dev server automatically and preserves terminal output. Refresh the browser to pick up updated pages, scripts, and styles. Use `npm start` for a single run without watching files. Both commands load `.env` at startup. Exported variables take precedence. Restart the app after editing `.env`. The editor also works without a key. Set `OLLAMA_MODEL` to override the default `deepseek-v4.1-flash:1017-cloud`.
+Use Node.js 22.19 or later.
+
+```sh
+npm ci
+npm run build
+export OLLAMA_API_KEY='your Ollama Cloud API key'
+npm start
+```
+
+Open http://localhost:3000. Editing, autosave, undo, and PDF export also work without a model key. The default model is `deepseek-v4.1-flash:1017-cloud`. Set `OLLAMA_MODEL` to use another tool-capable Ollama Cloud model.
 
 ## Deploy on Railway
 
-Create a Railway service from this repository, set `OLLAMA_API_KEY` in its variables, and generate a public domain. Attach a writable persistent volume (for example at `/app/data`) before deployment. Accounts, sessions, documents and revisions share one SQLite database. The server uses `STUDIO_DATA_DIR`, then `RAILWAY_VOLUME_MOUNT_PATH`, then the local `data/` directory. Run one application instance per volume and back up the database. Serve the production app over HTTPS. Set `STUDIO_PASSWORD` to require an invitation code at registration. Leaving it empty permits open registration. Each user chooses their own username and password. Railway builds the Dockerfile, supplies PORT, and checks /health.
+1. Create a Railway service from this repository. The included Dockerfile builds the frontend and the service listens on Railway's assigned `PORT`.
+2. Mount a persistent volume at `/data`. The app uses `RAILWAY_VOLUME_MOUNT_PATH` automatically. Run one service replica for the SQLite database. [Railway volume setup](https://docs.railway.com/volumes)
+3. Add `OLLAMA_API_KEY` to service variables. Set `APP_PASSWORD` to restrict the service before generating a public domain. When configured, the browser accepts any username and requires that password. Without it, visitors can use the configured Ollama account.
+4. Deploy and generate an HTTPS domain. Railway checks `/health` on startup.
 
-## Writing
+Each browser profile receives a private workspace through a persistent HTTP-only cookie. The shared service password controls entry to the app. Workspace identity comes from the cookie, so clearing it loses access to that workspace. Use `DATA_DIR` to override the local `data/` directory.
 
-Click inside Preview to edit the rendered document, or select HTML or CSS to edit its source. Undo reverses the most recent document change, including assistant edits and history restores. The assistant receives the current UTC time and source. Its activity feed streams Markdown-formatted replies and shows messages, tool calls, arguments and results. It can search and fetch through Ollama, read the live document, and replace unique passages. Conflicting edits return feedback to the agent.
+## Writing and undo
 
-Use New, Rename and the document selector to manage your private library. Edits and the last 80 revision snapshots per document are saved to your account. If another tab changes a document, save a copy to keep both versions. Users with an existing browser draft can select Import browser draft to transfer it and its history to their signed-in account. Restore a snapshot from History. Restoring also creates a snapshot. Chat activity lasts for the current page session. Export PDF opens the browser print dialog for the document. Select Save as PDF.
+Select **Documents** to create or switch documents. Edit the title and body directly, and use the formatting toolbar on selected text. Chat with the assistant in the adjacent panel. Enter sends, Shift+Enter adds a line, and the stop button cancels a reply. Tool activity appears in the conversation.
 
-The server sends fresh HTML on every visit and content-addressed JavaScript and CSS with immutable cache headers.
+Autosave stores the title, HTML fragment, and CSS together. A save based on an older revision merges independent fields and disjoint text changes. Overlapping edits keep the local draft open for resolution. Undo walks back committed edits, including assistant changes, one revision at a time. **Export PDF** opens the browser print dialog with the document title, content, and styles. Select **Save as PDF** as the destination.
 
-## Assistant context
+HTML entry pages revalidate on each visit. The build creates content-hashed JavaScript and CSS URLs with one-year immutable caching. Private API responses use `no-store`.
 
-Studio and the built-in eval harness keep a bounded working context. Each call requests a 16,384-token Ollama window and up to 2,048 output tokens. The harness budgets serialized UTF-8 bytes conservatively to leave room for tool definitions and model formatting. Small drafts travel inline. For longer drafts, the model sees field lengths and can search or page through live HTML and CSS in 640-code-unit excerpts. Each page supplies a continuation offset. Exact-passage edits still run against the full source.
+## Agent and evaluations
 
-The latest user request and recent complete tool exchanges have priority. Oversized messages carry an archive pointer. The model can search the original session or read a numbered message, and can maintain a short working note for constraints and unfinished work. Studio prepares this view before sending the chat request. The archive and note belong to the open document in the browser tab and expire on reload. Each request still has a 14-step limit.
+The production harness gives the model the UTC datetime, document metadata, conversation, and six tools. It streams the reply and runs tool calls until the model finishes or the user stops it. Web requests go through Ollama's hosted endpoints. [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling) · [Ollama web search and fetch](https://docs.ollama.com/capabilities/web-search)
 
-This design applies on-demand retrieval and structured notes to keep working context small. Position-dependent retrieval errors in long prompts motivated testing a decision and a passage buried in the middle of separate inputs. [Anthropic on context engineering](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents) · [Liu et al., Lost in the Middle](https://aclanthology.org/2024.tacl-1.9/)
+| Tool | Operation |
+| --- | --- |
+| `read_document` | Read up to 4,000 UTF-16 units of one field and return the revision and offsets |
+| `edit_document` | Apply a revision-based insertion, deletion, or replacement at a field offset |
+| `calculate` | Evaluate a real-valued numeric expression |
+| `web_search` | Search by query |
+| `web_fetch` | Retrieve a page by URL |
+| `clear_context` | End the turn and start fresh for the next message in this document |
+
+The assistant can clear its own context, or you can select **Clear context** in the chat header. Earlier messages stay visible in the transcript. The next request starts with the current document and a fresh conversation.
+
+**Last context** shows prompt plus generated tokens from the last completed model call, including intermediate tool rounds. The assistant also receives this reading. A dash means no measurement is available. The default model’s percentage uses its published 1M-token window. Set `OLLAMA_CONTEXT_WINDOW` to the effective window in tokens for a custom deployment. For other models without a configured window, the indicator shows the measured count alone. [Ollama chat metrics](https://docs.ollama.com/api/chat) · [Default model capacity](https://ollama.com/library/deepseek-v4.1-flash:1017-cloud)
+
+Run the live evaluation matrix with a configured Ollama key. Each case runs in its own temporary in-memory database. The production `document` harness starts with the title, revision, and field lengths in context. The `read-first` harness asks the model to inspect it with a tool.
+
+```sh
+npm run eval
+EVAL_MODELS='model-one,model-two' EVAL_HARNESSES='document,read-first' npm run eval
+```
+
+The runner checks the UTC date, a targeted prose edit, a CSS change, and research using both web tools. It writes a JSON result per combination and case, including pass/fail, duration, tool activity, and the answer or error. A failed case sets a nonzero exit code. These are behavioral checks, not writing-quality scores.
 
 ## Tests
 
-Run `npm test`. Tests use a simulated Ollama upstream. Browser integration tests use Chrome or Chromium when installed. Set CHROME_BIN to select the executable.
-
-## Model and harness evals
-
-Run `npm run eval -- --list` to see the five writing tasks. With `OLLAMA_API_KEY` set, run the same suite for each setup and save its JSON report:
-
 ```sh
-npm run --silent eval -- --model "$MODEL_A" > baseline.json
-npm run --silent eval -- --model "$MODEL_B" > candidate.json
+npm test
+npm run test:browser
 ```
 
-Set MODEL_A and MODEL_B to the Ollama model names you want to compare. To compare harnesses, hold the model fixed and add `--harness ./path/to/adapter.mjs` after the npm argument separator. The adapter exports an async `runCase({model, prompt, doc, history})` function returning `{doc, reply, trace?}`. Both input and output documents have string fields `html` and `css`. Each case has an isolated document and an array of prior messages in chronological order.
-
-The built-in headless adapter uses Studio’s system prompt, tool schemas, and exact-passage editor. It uses a fixed clock, requests complete replies, and returns tool errors for web requests.
-
-Version 3 grades five independent tasks once per run. Each requires exact preservation of source outside the requested change.
-
-| Case | What must succeed |
-| --- | --- |
-| Minutes | Edit three occurrences in the draft, preserve the quotation and approved minutes, and report the edit count. |
-| Publication queue | Choose each next eligible row by dependency, date, and original order, and leave the previous issue intact. |
-| Guide | Rename an HTML ID and its local references across HTML and CSS, preserving similar IDs, external-page fragments, and comments. |
-| Print allocation | Reconcile revisions by approval status and revision number, apportion a reserve by largest remainder, apply a transfer, and rank the balances without editing the document. |
-| Archived decision | Recover an earlier decision from 320 prior messages and apply it to one record in a 1,600-record document. |
-
-The design combines editing instructions as studied in [CoEdIT](https://aclanthology.org/2023.findings-emnlp.350/) and checks requested changes alongside preservation conditions as in [WordEval](https://microsoft.github.io/WordEval/). All five fixtures are original to this suite.
-
-The JSON report includes the suite version, per-case HTML and CSS checks, exact reply checks where requested, outputs, elapsed time, and adapter errors. Any failed check or adapter error produces exit code 1. Compare setups on the same suite version. Earlier unversioned reports used simpler prompts. The cases measure instruction following, retrieval and source preservation. Subjective prose quality requires a separate assessment.
+The first command runs the TypeScript check, production build, unit tests, and HTTP integration suite. The second launches headless Google Chrome against a temporary server and exercises the visual editor and chat. Set `CHROME_PATH` for a custom Chromium executable. Both suites use isolated SQLite databases and deterministic provider fixtures. Live cloud calls are confined to the evaluation command when testing.
