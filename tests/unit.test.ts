@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { merge, blank, clean } from "../src/document.ts";
-import { Store } from "../src/store.ts";
+import { testStore } from "./support/store.ts";
 import { lines } from "../src/stream.ts";
 import { evaluate, cases } from "../eval/suite.ts";
 test("merges independent replacements and preserves either unchanged side", () => {
@@ -20,25 +20,25 @@ test("document cleaning preserves visual structure and CSS and strips executable
   assert.doesNotMatch(d.html, /script|onclick/);
   assert.equal(d.css, "td{color:green}");
 });
-test("version history is scoped, transactional and can unwind multiple edits", () => {
-  const s = new Store(),
-    d = s.create("one");
-  s.create("one");
-  s.create("two");
-  assert.equal(s.list("one").length, 2);
-  assert.throws(() => s.get("two", d.id), /not found/);
-  const a = s.save("one", d.id, 0, { ...d, title: "A" });
-  const b = s.save("one", d.id, 0, { ...d, html: "<p>B</p>" });
+test("version history is scoped, transactional and can unwind multiple edits", async () => {
+  const s = await testStore(),
+    d = await s.create("one");
+  await s.create("one");
+  await s.create("two");
+  assert.equal((await s.list("one")).length, 2);
+  await assert.rejects(s.get("two", d.id), /not found/);
+  const a = await s.save("one", d.id, 0, { ...d, title: "A" });
+  const b = await s.save("one", d.id, 0, { ...d, html: "<p>B</p>" });
   assert.equal(b.title, "A");
-  assert.throws(() => s.save("one", d.id, 0, { ...d, title: "X" }), /overlap/);
-  assert.throws(() => s.undo("one", d.id, a.revision), /changed/);
-  const u = s.undo("one", d.id, b.revision);
+  await assert.rejects(s.save("one", d.id, 0, { ...d, title: "X" }), /overlap/);
+  await assert.rejects(s.undo("one", d.id, a.revision), /changed/);
+  const u = await s.undo("one", d.id, b.revision);
   assert.equal(u.html, "");
   assert.equal(u.title, "A");
-  const last = s.undo("one", d.id, u.revision);
+  const last = await s.undo("one", d.id, u.revision);
   assert.equal(last.canUndo, false);
   assert.equal(last.title, d.title);
-  s.db.close();
+  await s.db.close();
 });
 test("NDJSON handles split Unicode, empty lines and an unterminated final line", async () => {
   const bytes = new TextEncoder().encode('{"v":"✨"}\n\n{"v":"ok"}');
@@ -103,18 +103,18 @@ test("only fingerprinted public bundles receive immutable cache headers", () => 
     assert.equal(assetRoute(path), undefined);
 });
 
-test("duplicate saves and undo on an empty history do not create revisions", () => {
-  const store = new Store();
+test("duplicate saves and undo on an empty history do not create revisions", async () => {
+  const store = await testStore();
   try {
-    const original = store.create("u");
-    assert.deepEqual(store.undo("u", original.id, 0), original);
+    const original = await store.create("u");
+    assert.deepEqual(await store.undo("u", original.id, 0), original);
     const edit = { ...original, html: "<p>Saved once</p>" };
-    const committed = store.save("u", original.id, 0, edit);
-    assert.deepEqual(store.save("u", original.id, 0, edit), committed);
-    const restored = store.undo("u", original.id, committed.revision);
+    const committed = await store.save("u", original.id, 0, edit);
+    assert.deepEqual(await store.save("u", original.id, 0, edit), committed);
+    const restored = await store.undo("u", original.id, committed.revision);
     assert.equal(restored.html, original.html);
     assert.equal(restored.canUndo, false);
   } finally {
-    store.db.close();
+    await store.db.close();
   }
 });

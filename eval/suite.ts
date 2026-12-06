@@ -1,5 +1,5 @@
 import { runAgent, type Harness, type Event } from "../src/agent.ts";
-import { Store } from "../src/store.ts";
+import { testStore } from "../tests/support/store.ts";
 export const cases = [
   {
     name: "dated reply",
@@ -28,10 +28,10 @@ export async function evaluate(
   apiKey: string,
   request?: typeof fetch,
 ) {
-  const store = new Store(),
+  const store = await testStore(),
     owner = "eval",
-    doc = store.create(owner);
-  const initial = store.save(owner, doc.id, 0, {
+    doc = await store.create(owner);
+  const initial = await store.save(owner, doc.id, 0, {
     title: "Field notes",
     html: "<p>The violet feather.</p>",
     css: "",
@@ -53,7 +53,7 @@ export async function evaluate(
       signal: AbortSignal.timeout(120000),
       emit: (e) => events.push(e),
     });
-    const result = store.get(owner, doc.id),
+    const result = await store.get(owner, doc.id),
       answer = events
         .flatMap((e) => (e.type === "text" ? [e.text] : []))
         .join("");
@@ -94,6 +94,6 @@ export async function evaluate(
       ms: Date.now() - started,
     };
   } finally {
-    store.db.close();
+    await store.db.close();
   }
 }

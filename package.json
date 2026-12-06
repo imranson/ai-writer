@@ -15,10 +15,13 @@
   },
   "dependencies": {
     "markdown-it": "14.3.3",
+    "pg": "^8.23.1",
     "sanitize-html": "2.18.2"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@types/node": "22.20.7",
+    "@types/pg": "^8.23.1",
     "@types/sanitize-html": "2.16.2",
     "playwright-core": "1.60.0",
     "typescript": "5.9.3",

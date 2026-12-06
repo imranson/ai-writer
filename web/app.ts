@@ -389,11 +389,41 @@ el<HTMLFormElement>("compose").onsubmit = async (e) => {
     }).catch(report);
   }
 };
-workspace()
-  .then((w) =>
-    openDoc(
-      w.docs.find((d) => d.id === localStorage.getItem("folio-current"))?.id ??
-        w.docs[0].id,
-    ),
-  )
-  .catch(report);
+let register = false;
+const password = el<HTMLInputElement>("password");
+el("auth-mode").onclick = () => {
+  register = !register;
+  el("account-heading").textContent = register ? "Create your Folio account" : "Sign in to Folio";
+  el("auth-submit").textContent = register ? "Create account" : "Sign in";
+  el("auth-mode").textContent = register ? "Back to sign in" : "Create account";
+  password.autocomplete = register ? "new-password" : "current-password";
+  password.minLength = register ? 12 : 1;
+  el("auth-error").textContent = register ? "Use a password of at least 12 characters." : "";
+};
+el<HTMLFormElement>("credentials").onsubmit = async event => {
+  event.preventDefault();
+  const submit = el<HTMLButtonElement>("auth-submit");
+  submit.disabled = true;
+  try {
+    await api(register ? "/api/register" : "/api/login", "POST", {
+      username: el<HTMLInputElement>("username").value, password: password.value,
+    });
+    location.reload();
+  } catch (error) {
+    el("auth-error").textContent = (error as Error).message;
+    submit.disabled = false;
+  }
+};
+el("logout").onclick = () => serial(async () => {
+  await flush();
+  await api("/api/logout", "POST");
+  cancel?.abort();
+  location.reload();
+}).catch(report);
+workspace().then(async w => {
+  await openDoc(w.docs.find(d => d.id === localStorage.getItem("folio-current"))?.id ?? w.docs[0].id);
+  document.body.classList.remove("signed-out");
+  measure();
+}).catch(error => {
+  if (error.status !== 401) el("auth-error").textContent = error.message;
+});

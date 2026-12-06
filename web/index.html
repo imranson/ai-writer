@@ -6,17 +6,27 @@
     <title>Folio — Writing workspace</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
-  <body>
+  <body class="signed-out">
     <header>
       <div class="brand">
         <span class="mark" aria-hidden="true">F</span>Folio
       </div>
       <span class="divider"></span><span>Workspace</span>
       <div class="actions">
-        <button id="documents">Documents</button
+        <button id="logout">Sign out</button><button id="documents">Documents</button
         ><button id="export">Export PDF</button>
       </div>
     </header>
+    <section id="account" aria-labelledby="account-heading">
+      <h1 id="account-heading">Sign in to Folio</h1>
+      <form id="credentials">
+        <label>Username<input id="username" autocomplete="username" required maxlength="64" /></label>
+        <label>Password<input id="password" type="password" autocomplete="current-password" required maxlength="256" /></label>
+        <p id="auth-error" role="status"></p>
+        <button id="auth-submit">Sign in</button>
+        <button type="button" id="auth-mode">Create account</button>
+      </form>
+    </section>
     <main>
       <section class="editor">
         <div class="bar">

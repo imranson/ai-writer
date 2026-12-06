@@ -1,28 +1,39 @@
 # Folio
 
-A compact TypeScript writing workspace for Ollama Cloud. Write directly on the page while the assistant streams Markdown, searches the web, fetches sources, or changes the document. Each document has its own conversation and SQLite revision history.
+A compact TypeScript writing workspace for Ollama Cloud. Write directly on the page while the assistant streams Markdown, searches the web, fetches sources, or changes the document. Each document has its own conversation and PostgreSQL revision history.
 
 ## Run locally
 
-Use Node.js 22.19 or later.
+Use Node.js 22.19 or later and a PostgreSQL database. Give the application database user permission to create tables in the database.
 
 ```sh
 npm ci
 npm run build
+export DATABASE_URL='postgresql://folio:password@localhost:5432/folio'
 export OLLAMA_API_KEY='your Ollama Cloud API key'
 npm start
 ```
 
-Open http://localhost:3000. Editing, autosave, undo, and PDF export also work without a model key. The default model is `deepseek-v4.1-flash:1017-cloud`. Set `OLLAMA_MODEL` to use another tool-capable Ollama Cloud model.
+Open http://localhost:3000 and create an account. Sign in with the same username and password on another device to open your documents. Editing, autosave, undo, and PDF export also work without a model key. The default model is `deepseek-v4.1-flash:1017-cloud`. Set `OLLAMA_MODEL` to use another tool-capable Ollama Cloud model.
 
 ## Deploy on Railway
 
 1. Create a Railway service from this repository. The included Dockerfile builds the frontend and the service listens on Railway's assigned `PORT`.
-2. Mount a persistent volume at `/data`. The app uses `RAILWAY_VOLUME_MOUNT_PATH` automatically. Run one service replica for the SQLite database. [Railway volume setup](https://docs.railway.com/volumes)
-3. Add `OLLAMA_API_KEY` to service variables. Set `APP_PASSWORD` to restrict the service before generating a public domain. When configured, the browser accepts any username and requires that password. Without it, visitors can use the configured Ollama account.
-4. Deploy and generate an HTTPS domain. Railway checks `/health` on startup.
+2. Add a PostgreSQL service and set the app’s `DATABASE_URL` to the database connection URL. Folio creates its tables on startup.
+3. Set `OLLAMA_API_KEY` to enable the assistant. Account registration is open to visitors. To restrict who can register or sign in, set `APP_PASSWORD` as an additional shared HTTP Basic access gate.
+4. Deploy with one application replica for the in-process chat guard and generate an HTTPS domain. Railway checks `/health` on startup.
 
-Each browser profile receives a private workspace through a persistent HTTP-only cookie. The shared service password controls entry to the app. Workspace identity comes from the cookie, so clearing it loses access to that workspace. Use `DATA_DIR` to override the local `data/` directory.
+Passwords are salted and hashed with scrypt. Each sign-in issues an independent 30-day session. **Sign out** revokes the current session. Production deployments use secure cookies and require HTTPS.
+
+### Import an existing SQLite workspace
+
+Stop the old app, keep a backup of its data directory (including any WAL files), and set `DATABASE_URL` to the destination database. From the new release, run the following before directing visitors to it.
+
+```sh
+node src/import-sqlite.ts /path/to/folio.sqlite
+```
+
+The importer transfers documents, revisions, conversations, and context usage in one transaction. It skips document IDs already present on subsequent runs. On the same domain, use the original browser profile to create an account or sign in. Folio attaches documents associated with that browser’s old cookie to the account. A lost legacy cookie prevents automatic recovery.
 
 ## Writing and undo
 
@@ -66,4 +77,4 @@ npm test
 npm run test:browser
 ```
 
-The first command runs the TypeScript check, production build, unit tests, and HTTP integration suite. The second launches headless Google Chrome against a temporary server and exercises the visual editor and chat. Set `CHROME_PATH` for a custom Chromium executable. Both suites use isolated SQLite databases and deterministic provider fixtures. Live cloud calls are confined to the evaluation command when testing.
+The first command runs the TypeScript check, production build, unit tests, and HTTP integration suite. The second launches headless Google Chrome against a temporary server and exercises the visual editor and chat. Set `CHROME_PATH` for a custom Chromium executable. Both suites use isolated embedded PostgreSQL databases and deterministic provider fixtures. Live cloud calls are confined to the evaluation command when testing.

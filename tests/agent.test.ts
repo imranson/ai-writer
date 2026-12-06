@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store } from "../src/store.ts";
+import { testStore } from "./support/store.ts";
 import { runAgent, type Event } from "../src/agent.ts";
 test("agent can recover from a stale tool edit and preserves concurrent user work", async () => {
-  const store = new Store(),
-    doc = store.create("u"),
+  const store = await testStore(),
+    doc = await store.create("u"),
     events: Event[] = [];
-  const newer = store.save("u", doc.id, 0, { ...doc, title: "User title" });
+  const newer = await store.save("u", doc.id, 0, { ...doc, title: "User title" });
   let turn = 0;
   const call = (name: string, args: object) => ({
     message: { tool_calls: [{ function: { name, arguments: args } }] },
@@ -42,14 +42,14 @@ test("agent can recover from a stale tool edit and preserves concurrent user wor
       return Response.json({ message: { content: "Done" }, done: true });
     },
   });
-  assert.equal(store.get("u", doc.id).title, newer.title);
-  assert.equal(store.get("u", doc.id).html, "<p>New idea</p>");
+  assert.equal((await store.get("u", doc.id)).title, newer.title);
+  assert.equal((await store.get("u", doc.id)).html, "<p>New idea</p>");
   assert.equal(events.at(-1)?.type, "done");
-  store.db.close();
+  await store.db.close();
 });
 test("interrupted provider stream surfaces failure, retains partial answer, and emits no completion", async () => {
-  const store = new Store(),
-    doc = store.create("u"),
+  const store = await testStore(),
+    doc = await store.create("u"),
     events: Event[] = [];
   await assert.rejects(
     runAgent({
@@ -64,21 +64,21 @@ test("interrupted provider stream surfaces failure, retains partial answer, and 
     /ended early/,
   );
   assert.deepEqual(
-    store.history(doc.id).at(-1),
-    Object.assign(Object.create(null), {
+    (await store.history(doc.id)).at(-1),
+    {
       role: "assistant",
       content: "Beginning",
-    }),
+    },
   );
   assert.ok(events.every((e) => e.type !== "done"));
-  store.db.close();
+  await store.db.close();
 });
 
 test("paged reads, exact diffs and calculations flow through the tool loop", async () => {
-  const store = new Store();
-  const doc = store.create("u");
+  const store = await testStore();
+  const doc = await store.create("u");
   const html = "a".repeat(4050) + "violet.";
-  const initial = store.save("u", doc.id, 0, { ...doc, html });
+  const initial = await store.save("u", doc.id, 0, { ...doc, html });
   const calls = [
     ["read_document", { field: "html" }],
     ["read_document", { field: "html", start: 4050, end: 4056 }],
@@ -117,18 +117,18 @@ test("paged reads, exact diffs and calculations flow through the tool loop", asy
     });
     assert.equal(results[7].revision, initial.revision + 2);
     assert.equal(results[8].revision, initial.revision + 3);
-    assert.equal(store.get("u", doc.id).html, "a".repeat(4050) + "✨.");
+    assert.equal((await store.get("u", doc.id)).html, "a".repeat(4050) + "✨.");
   } finally {
-    store.db.close();
+    await store.db.close();
   }
 });
 
 test("find pages through a long field and supplies exact read and edit positions", async () => {
-  const store = new Store();
-  const doc = store.create("u");
+  const store = await testStore();
+  const doc = await store.create("u");
   const prefix = "🌱".repeat(3000);
   const html = prefix + "[Draft] [DRAFT] [Draft]";
-  const initial = store.save("u", doc.id, 0, { ...doc, html });
+  const initial = await store.save("u", doc.id, 0, { ...doc, html });
   const search = { field: "html", query: "[draft]", caseSensitive: false, limit: 1 };
   let round = 0;
   let position = 0;
@@ -169,8 +169,8 @@ test("find pages through a long field and supplies exact read and edit positions
         return Response.json({ done: true, message: { content: "Done" } });
       },
     });
-    assert.equal(store.get("u", doc.id).html, prefix + "[Draft] [Live] [Draft]");
+    assert.equal((await store.get("u", doc.id)).html, prefix + "[Draft] [Live] [Draft]");
   } finally {
-    store.db.close();
+    await store.db.close();
   }
 });

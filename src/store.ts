@@ -1,144 +1,166 @@
 import { resetNotice } from "./context.ts";
-import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { blank, clean, merge, Failure } from "./document.ts";
 import type { Content, Document } from "./document.ts";
+import type { Database, Queryable } from "./database.ts";
 
 export class Store {
-  db: DatabaseSync;
-  constructor(path = ":memory:") {
-    this.db = new DatabaseSync(path);
-    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
-      CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY, owner TEXT NOT NULL, rev INTEGER NOT NULL);
-      CREATE INDEX IF NOT EXISTS by_owner ON docs(owner);
-      CREATE TABLE IF NOT EXISTS versions(doc TEXT REFERENCES docs(id), rev INTEGER, parent INTEGER, title TEXT, html TEXT, css TEXT, PRIMARY KEY(doc,rev));
-      CREATE TABLE IF NOT EXISTS chat(seq INTEGER PRIMARY KEY, doc TEXT REFERENCES docs(id), role TEXT, content TEXT);
-      CREATE INDEX IF NOT EXISTS chat_by_doc ON chat(doc,seq);
-      CREATE TABLE IF NOT EXISTS context_usage(doc TEXT PRIMARY KEY REFERENCES docs(id), model TEXT, used INTEGER);`);
+  db: Database;
+  constructor(db: Database) {
+    this.db = db;
   }
-  transaction<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = fn();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (e) {
-      this.db.exec("ROLLBACK");
-      throw e;
-    }
-  }
-  create(owner: string) {
+
+  async create(owner: string, client?: Queryable): Promise<Document> {
+    if (!client) return this.db.transaction((tx) => this.create(owner, tx));
     const id = randomUUID();
-    return this.transaction(() => {
-      this.db.prepare("INSERT INTO docs VALUES(?,?,0)").run(id, owner);
-      this.db
-        .prepare("INSERT INTO versions VALUES(?,0,NULL,?,?,?)")
-        .run(id, blank.title, blank.html, blank.css);
-      return this.get(owner, id);
-    });
-  }
-  list(owner: string) {
-    return this.db
-      .prepare(
-        "SELECT d.id,v.title FROM docs d JOIN versions v ON v.doc=d.id AND v.rev=d.rev WHERE owner=? ORDER BY d.rowid DESC",
-      )
-      .all(owner);
-  }
-  get(owner: string, id: string): Document {
-    const row = this.db
-      .prepare("SELECT id, rev AS revision FROM docs WHERE id=? AND owner=?")
-      .get(id, owner);
-    if (!row) throw new Failure(404, "Document not found");
-    const revision = Number(row.revision),
-      v = this.version(id, revision);
-    return {
+    await client.query("INSERT INTO docs(id,owner,rev) VALUES($1,$2,0)", [
       id,
-      revision,
-      title: v.title,
-      html: v.html,
-      css: v.css,
-      canUndo: v.parent !== null,
-    };
+      owner,
+    ]);
+    await client.query("INSERT INTO versions VALUES($1,0,NULL,$2,$3,$4)", [
+      id,
+      blank.title,
+      blank.html,
+      blank.css,
+    ]);
+    return { id, revision: 0, ...blank, canUndo: false };
   }
-  version(id: string, rev: number) {
+  async list(owner: string) {
+    return (
+      await this.db.query<{ id: string; title: string }>(
+        "SELECT d.id,v.title FROM docs d JOIN versions v ON v.doc=d.id AND v.rev=d.rev WHERE owner=$1 ORDER BY d.seq DESC",
+        [owner],
+      )
+    ).rows;
+  }
+  async get(owner: string, id: string, tx?: Queryable): Promise<Document> {
+    const {
+      rows: [doc],
+    } = await (tx ?? this.db).query<Document>(
+      `SELECT d.id,d.rev AS revision,v.title,v.html,v.css,(v.parent IS NOT NULL) AS "canUndo"
+       FROM docs d JOIN versions v ON v.doc=d.id AND v.rev=d.rev WHERE d.id=$1 AND d.owner=$2`,
+      [id, owner],
+    );
+    if (!doc) throw new Failure(404, "Document not found");
+    return doc;
+  }
+  async version(id: string, rev: number, client: Queryable = this.db) {
     if (!Number.isSafeInteger(rev) || rev < 0)
       throw new Failure(400, "Expected a nonnegative integer revision");
-    const v = this.db
-      .prepare(
-        "SELECT title,html,css,parent FROM versions WHERE doc=? AND rev=?",
-      )
-      .get(id, rev);
+    const {
+      rows: [v],
+    } = await client.query<Content & { parent: number | null }>(
+      "SELECT title,html,css,parent FROM versions WHERE doc=$1 AND rev=$2",
+      [id, rev],
+    );
     if (!v) throw new Failure(409, "Unknown document revision");
-    return v as unknown as Content & { parent: number | null };
+    return v;
   }
-  private append(d: Document, parent: number | null, v: Content) {
-    const rev = d.revision + 1;
-    this.db
-      .prepare("INSERT INTO versions VALUES(?,?,?,?,?,?)")
-      .run(d.id, rev, parent, v.title, v.html, v.css);
-    this.db.prepare("UPDATE docs SET rev=? WHERE id=?").run(rev, d.id);
+  private async edit(
+    owner: string,
+    id: string,
+    change: (
+      d: Document,
+      tx: Queryable,
+    ) => Promise<{ content: Content; parent: number | null } | undefined>,
+  ) {
+    return this.db.transaction(async (tx) => {
+      // Acquire the lock before reading the head so a waiting writer sees the committed revision.
+      await tx.query(
+        "SELECT id FROM docs WHERE id=$1 AND owner=$2 FOR UPDATE",
+        [id, owner],
+      );
+      const doc = await this.get(owner, id, tx);
+      const next = await change(doc, tx);
+      if (!next) return doc;
+      const { content, parent } = next,
+        rev = doc.revision + 1;
+      await tx.query("INSERT INTO versions VALUES($1,$2,$3,$4,$5,$6)", [
+        id,
+        rev,
+        parent,
+        content.title,
+        content.html,
+        content.css,
+      ]);
+      await tx.query("UPDATE docs SET rev=$2 WHERE id=$1", [id, rev]);
+      return this.get(owner, id, tx);
+    });
   }
   save(owner: string, id: string, rev: number, input: Content) {
-    return this.transaction(() => {
-      const d = this.get(owner, id),
-        base = this.version(id, rev),
+    return this.edit(owner, id, async (d, tx) => {
+      const base = await this.version(id, rev, tx),
         next = clean(input);
       for (const k of ["title", "html", "css"] as const)
         next[k] = merge(base[k], d[k], next[k]);
       if (next.title !== d.title || next.html !== d.html || next.css !== d.css)
-        this.append(d, d.revision, clean(next));
-      return this.get(owner, id);
+        return { content: clean(next), parent: d.revision };
     });
   }
   undo(owner: string, id: string, rev: number) {
-    return this.transaction(() => {
-      const d = this.get(owner, id);
+    return this.edit(owner, id, async (d, tx) => {
       if (d.revision !== rev)
         throw new Failure(
           409,
           "Document changed. Review the latest edit before undoing.",
         );
-      const parent = this.version(id, rev).parent;
+      const { parent } = await this.version(id, rev, tx);
       if (parent !== null) {
-        const prior = this.version(id, parent);
-        this.append(d, prior.parent, prior);
+        const prior = await this.version(id, parent, tx);
+        return { content: prior, parent: prior.parent };
       }
-      return this.get(owner, id);
     });
   }
-  record(id: string, role: string, content: string) {
-    this.db
-      .prepare("INSERT INTO chat(doc,role,content) VALUES(?,?,?)")
-      .run(id, role, content);
+  async record(
+    id: string,
+    role: string,
+    content: string,
+    client: Queryable = this.db,
+  ) {
+    await client.query("INSERT INTO chat(doc,role,content) VALUES($1,$2,$3)", [
+      id,
+      role,
+      content,
+    ]);
   }
-  activeHistory(id: string) {
-    return this.db
-      .prepare(
-        `SELECT role,content FROM chat WHERE doc=? AND role IN ('user','assistant')
-      AND seq > COALESCE((SELECT MAX(seq) FROM chat WHERE doc=? AND role='reset'),0) ORDER BY seq`,
+  async activeHistory(id: string) {
+    return (
+      await this.db.query<{ role: string; content: string }>(
+        `SELECT role,content FROM chat WHERE doc=$1 AND role IN ('user','assistant')
+      AND seq > COALESCE((SELECT MAX(seq) FROM chat WHERE doc=$1 AND role='reset'),0) ORDER BY seq`,
+        [id],
       )
-      .all(id, id) as unknown as { role: string; content: string }[];
+    ).rows;
   }
-  clearContext(id: string) {
-    this.transaction(() => {
-      this.record(id, "reset", resetNotice);
-      this.db.prepare("DELETE FROM context_usage WHERE doc=?").run(id);
+  async clearContext(id: string) {
+    await this.db.transaction(async (tx) => {
+      await this.record(id, "reset", resetNotice, tx);
+      await tx.query("DELETE FROM context_usage WHERE doc=$1", [id]);
     });
   }
-  setUsage(id: string, model: string, used: number | null) {
-    this.db
-      .prepare("INSERT OR REPLACE INTO context_usage VALUES(?,?,?)")
-      .run(id, model, used);
+  async setUsage(id: string, model: string, used: number | null) {
+    await this.db.query(
+      `INSERT INTO context_usage VALUES($1,$2,$3) ON CONFLICT(doc)
+      DO UPDATE SET model=excluded.model,used=excluded.used`,
+      [id, model, used],
+    );
   }
-  usage(id: string, model: string): number | null {
-    const row = this.db
-      .prepare("SELECT used FROM context_usage WHERE doc=? AND model=?")
-      .get(id, model);
-    return typeof row?.used === "number" ? row.used : null;
+  async usage(id: string, model: string): Promise<number | null> {
+    return (
+      (
+        await this.db.query(
+          "SELECT used FROM context_usage WHERE doc=$1 AND model=$2",
+          [id, model],
+        )
+      ).rows[0]?.used ?? null
+    );
   }
-  history(id: string) {
-    return this.db
-      .prepare("SELECT role,content FROM chat WHERE doc=? ORDER BY seq")
-      .all(id) as unknown as { role: string; content: string }[];
+  async history(id: string) {
+    return (
+      await this.db.query<{ role: string; content: string }>(
+        "SELECT role,content FROM chat WHERE doc=$1 ORDER BY seq",
+        [id],
+      )
+    ).rows;
   }
 }

@@ -5,12 +5,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { app } from "../src/server.ts";
-import { Store } from "../src/store.ts";
+import { testStore } from "./support/store.ts";
 import { defaultModel } from "../src/agent.ts";
+async function register(origin: string, username = "writer", headers = {}) {
+  const response = await fetch(origin + "/api/register", {
+    method: "POST", headers, body: JSON.stringify({username, password: "a long test password"}),
+  });
+  assert.equal(response.status, 201);
+  return response.headers.get("set-cookie")!;
+}
 test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, persistence and undo", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "folio-")),
     file = join(dir, "test.sqlite"),
-    store = new Store(file);
+    store = await testStore(file);
   let round = 0;
   const seen: string[] = [];
   const server = app(store, {
@@ -83,7 +90,6 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     await new Promise<void>((r) => server.close(() => r()));
-    store.db.close();
     rmSync(dir, { recursive: true, force: true });
   });
   const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
@@ -96,8 +102,8 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
     assert.equal(res.status, 200);
     assert.match(res.headers.get("cache-control")!, /immutable/);
   }
-  const w = await fetch(origin + "/api/workspace"),
-    cookie = w.headers.get("set-cookie")!.split(";")[0];
+  const cookie = (await register(origin)).split(";")[0];
+  const w = await fetch(origin + "/api/workspace", {headers: {cookie}});
   function api(path: string, method = "GET", data?: unknown) {
     return fetch(origin + path, {
       method,
@@ -108,11 +114,11 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
   const path = "/api/docs/" + (await w.json()).docs[0].id,
     d = (await (await api(path)).json()).doc;
   assert.equal((await api("/api/docs", "POST")).status, 201);
-  const other = await fetch(origin + "/api/workspace");
+  const other = await register(origin, "other");
   assert.equal(
     (
       await fetch(origin + path, {
-        headers: { cookie: other.headers.get("set-cookie")!.split(";")[0] },
+        headers: { cookie: other.split(";")[0] },
       })
     ).status,
     404,
@@ -144,20 +150,18 @@ test("HTTP workspace, caching, tenancy, streaming, tools, concurrent editing, pe
   assert.equal(undone.title, "Human title");
   assert.equal(undone.html, "");
   assert.equal(undone.css, "");
-  const reopened = new Store(file);
-  assert.equal(
-    reopened.db.prepare("SELECT count(*) AS n FROM docs").get()?.n,
-    3,
-  );
-  reopened.db.close();
+  await store.db.close();
+  const reopened = await testStore(file);
+  assert.equal((await reopened.db.query("SELECT count(*)::integer AS n FROM docs")).rows[0].n, 3);
+  await reopened.db.close();
 });
 test("service password gates API and assets, health stays available and cross-site writes fail", async (t) => {
-  const store = new Store(),
+  const store = await testStore(),
     server = app(store, { password: "testing", secure: true });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   t.after(async () => {
     await new Promise<void>((r) => server.close(() => r()));
-    store.db.close();
+    await store.db.close();
   });
   const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   assert.equal((await fetch(origin + "/health")).status, 200);
@@ -166,8 +170,8 @@ test("service password gates API and assets, health stays available and cross-si
   const headers = {
     authorization: "Basic " + Buffer.from("user:testing").toString("base64"),
   };
-  const workspace = await fetch(origin + "/api/workspace", { headers });
-  assert.match(workspace.headers.get("set-cookie")!, /Secure/);
+  const workspace = await register(origin, "writer", headers);
+  assert.match(workspace, /Secure/);
   assert.equal(
     (
       await fetch(origin + "/api/docs", {
@@ -175,7 +179,7 @@ test("service password gates API and assets, health stays available and cross-si
         headers: {
           ...headers,
           origin: "https://example.org",
-          cookie: workspace.headers.get("set-cookie")!,
+          cookie: workspace,
         },
       })
     ).status,
@@ -184,7 +188,7 @@ test("service password gates API and assets, health stays available and cross-si
 });
 
 test("failed replies release the document and context resets only after a reply ends", async (t) => {
-  const store = new Store();
+  const store = await testStore();
   const gate = Promise.withResolvers<void>();
   let attempts = 0;
   const server = app(store, {
@@ -202,11 +206,11 @@ test("failed replies release the document and context resets only after a reply 
     gate.resolve();
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    store.db.close();
+    await store.db.close();
   });
   const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
-  const workspace = await fetch(origin + "/api/workspace");
-  const cookie = workspace.headers.get("set-cookie")!.split(";")[0];
+  const cookie = (await register(origin)).split(";")[0];
+  const workspace = await fetch(origin + "/api/workspace", {headers: {cookie}});
   const { docs: [doc] } = await workspace.json();
   const url = origin + "/api/docs/" + doc.id;
   const headers = { cookie };
@@ -230,21 +234,22 @@ test("failed replies release the document and context resets only after a reply 
   const reset = await post("clear-context");
   assert.equal(reset.status, 200);
   assert.equal((await reset.json()).used, null);
-  assert.equal(store.activeHistory(doc.id).length, 0);
-  assert.ok(store.history(doc.id).some(message => message.content === "Recovered"));
+  assert.equal((await store.activeHistory(doc.id)).length, 0);
+  assert.ok((await store.history(doc.id)).some(message => message.content === "Recovered"));
 });
 
 test("malformed requests and failed saves preserve the last committed document", async (t) => {
-  const store = new Store();
+  const store = await testStore();
   const server = app(store);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    store.db.close();
+    await store.db.close();
   });
   const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
-  const workspace = await fetch(origin + "/api/workspace");
-  const headers = { cookie: workspace.headers.get("set-cookie")!.split(";")[0] };
+  const cookie = (await register(origin)).split(";")[0];
+  const workspace = await fetch(origin + "/api/workspace", {headers: {cookie}});
+  const headers = {cookie};
   const { docs: [doc] } = await workspace.json();
   const url = origin + "/api/docs/" + doc.id;
   const read = async () => (await (await fetch(url, { headers })).json()).doc;
@@ -258,4 +263,33 @@ test("malformed requests and failed saves preserve the last committed document",
   assert.deepEqual(await read(), initial);
   assert.equal((await save(JSON.stringify({ ...initial, title: "Recovered draft" }))).status, 200);
   assert.equal((await read()).revision, initial.revision + 1);
+});
+
+test("password login restores the same workspace and sign-out revokes just that session", async t => {
+  const store = await testStore(), server = app(store);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await store.db.close();
+  });
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+  const credentials = {username: "Writer", password: "a long test password"};
+  const send = (path: string, body: object, cookie = "") => fetch(origin + "/api/" + path, {
+    method: "POST", headers: {cookie}, body: JSON.stringify(body),
+  });
+  const workspace = (cookie = "") => fetch(origin + "/api/workspace", {headers: {cookie}});
+  assert.equal((await workspace()).status, 401);
+  const first = (await register(origin)).split(";")[0];
+  assert.equal((await send("register", credentials)).status, 409);
+  assert.equal((await send("login", {...credentials, password: "incorrect password"})).status, 401);
+  const login = await send("login", credentials);
+  assert.equal(login.status, 200);
+  const second = login.headers.get("set-cookie")!.split(";")[0];
+  assert.notEqual(second, first);
+  assert.deepEqual(await (await workspace(second)).json(), await (await workspace(first)).json());
+  assert.equal((await send("logout", {}, first)).status, 200);
+  assert.equal((await workspace(first)).status, 401);
+  assert.equal((await workspace(second)).status, 200);
+  await store.db.query("UPDATE sessions SET expires=now()");
+  assert.equal((await workspace(second)).status, 401);
 });

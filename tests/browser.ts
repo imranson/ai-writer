@@ -2,10 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { app } from "../src/server.ts";
-import { Store } from "../src/store.ts";
+import { testStore } from "./support/store.ts";
 import type { AddressInfo } from "node:net";
 test("visual editing, concurrent assistant edit, streaming Markdown, undo, PDF, switching and reload", async (t) => {
-  const store = new Store();
+  const store = await testStore();
   let resume!: () => void;
   const gate = new Promise<void>((r) => (resume = r));
   let round = 0;
@@ -39,7 +39,7 @@ test("visual editing, concurrent assistant edit, streaming Markdown, undo, PDF, 
   t.after(async () => {
     resume();
     await new Promise<void>((r) => server.close(() => r()));
-    store.db.close();
+    await store.db.close();
   });
   const browser = await chromium.launch({
     channel: process.env.CHROME_PATH ? undefined : "chrome",
@@ -51,6 +51,10 @@ test("visual editing, concurrent assistant edit, streaming Markdown, undo, PDF, 
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("http://127.0.0.1:" + (server.address() as AddressInfo).port);
+  await page.getByRole("button", {name: "Create account"}).click();
+  await page.getByLabel("Username").fill("browser-writer");
+  await page.getByLabel("Password").fill("a long browser password");
+  await page.getByRole("button", {name: "Create account"}).click();
   const editor = page.frameLocator("#page").locator("body");
   await page.getByText("All changes saved").waitFor();
   await editor.fill("First draft");

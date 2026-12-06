@@ -1,9 +1,10 @@
+import { authenticate, digest } from "./auth.ts";
 import { capacityFor } from "./context.ts";
 import { assetRoute } from "./assets.ts";
 import { createServer, type IncomingMessage } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { Failure } from "./document.ts";
 import { runAgent, defaultModel } from "./agent.ts";
 import type { Store } from "./store.ts";
@@ -36,8 +37,8 @@ export function app(
   } = {},
 ) {
   const model = config.model ?? defaultModel;
-  const context = (id: string) => ({
-    used: store.usage(id, model),
+  const context = async (id: string) => ({
+    used: await store.usage(id, model),
     capacity: capacityFor(model, config.capacity),
   });
   const active = new Set<string>();
@@ -97,53 +98,52 @@ export function app(
             new URL(req.headers.origin).host !== req.headers.host))
       )
         throw new Failure(403, "Cross-origin request");
-      let token = /(?:^|;\s*)folio=([a-f0-9]{64})(?:;|$)/.exec(
-        req.headers.cookie ?? "",
-      )?.[1];
-      if (!token) {
-        if (path !== "/api/workspace" || method !== "GET")
-          throw new Failure(401, "Open the workspace first");
-        token = randomBytes(32).toString("hex");
-        res.setHeader(
-          "Set-Cookie",
-          "folio=" +
-            token +
-            "; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" +
-            (config.secure ? "; Secure" : ""),
-        );
+      const cookie = req.headers.cookie ?? "";
+      const token = /(?:^|;\s*)folio_session=([a-f0-9]{64})(?:;|$)/.exec(cookie)?.[1];
+      const attributes = "; Path=/; HttpOnly; SameSite=Strict" + (config.secure ? "; Secure" : "");
+      if (method === "POST" && (path === "/api/login" || path === "/api/register")) {
+        const legacy = /(?:^|;\s*)folio=([a-f0-9]{64})(?:;|$)/.exec(cookie)?.[1];
+        const session = await authenticate(store, path === "/api/register", await payload(req), legacy);
+        res.setHeader("Set-Cookie", "folio_session=" + session + "; Max-Age=2592000" + attributes);
+        return json({ ok: true }, path === "/api/register" ? 201 : 200);
       }
-      const owner = createHash("sha256").update(token).digest("hex");
+      if (method === "POST" && path === "/api/logout") {
+        if (token) await store.db.query("DELETE FROM sessions WHERE digest=$1", [digest(token)]);
+        res.setHeader("Set-Cookie", "folio_session=; Max-Age=0" + attributes);
+        return json({ ok: true });
+      }
+      const owner = token && (await store.db.query("SELECT owner FROM sessions WHERE digest=$1 AND expires > now()", [digest(token)])).rows[0]?.owner;
+      if (!owner) throw new Failure(401, "Sign in to open your workspace");
       if (path === "/api/workspace" && method === "GET") {
-        if (!store.list(owner).length) store.create(owner);
         return json({
-          docs: store.list(owner),
+          docs: await store.list(owner),
           model: config.model ?? defaultModel,
         });
       }
       if (path === "/api/docs" && method === "POST")
-        return json(store.create(owner), 201);
+        return json(await store.create(owner), 201);
       const route =
         /^\/api\/docs\/([\w-]+)(?:\/(undo|chat|clear-context))?$/.exec(path);
       if (!route) throw new Failure(404, "Not found");
       const [, id, action] = route,
-        doc = store.get(owner, id);
+        doc = await store.get(owner, id);
       if (!action && method === "GET")
-        return json({ doc, history: store.history(id), usage: context(id) });
+        return json({ doc, history: await store.history(id), usage: await context(id) });
       if (action === "clear-context" && method === "POST") {
         if (active.has(id))
           throw new Failure(
             409,
             "Stop the active reply before clearing context",
           );
-        store.clearContext(id);
-        return json(context(id));
+        await store.clearContext(id);
+        return json(await context(id));
       }
       if (!action && method === "PUT") {
         const b = await payload(req);
-        return json(store.save(owner, id, b.revision, b));
+        return json(await store.save(owner, id, b.revision, b));
       }
       if (action === "undo" && method === "POST")
-        return json(store.undo(owner, id, (await payload(req)).revision));
+        return json(await store.undo(owner, id, (await payload(req)).revision));
       if (action === "chat" && method === "POST") {
         const { prompt } = await payload(req);
         if (

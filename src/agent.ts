@@ -84,7 +84,7 @@ export async function runAgent(opts: {
     throw new Error(
       "Set OLLAMA_API_KEY on the server to enable the assistant.",
     );
-  const doc = store.get(owner, id);
+  const doc = await store.get(owner, id);
   const messages: Message[] = [
     {
       role: "system",
@@ -95,13 +95,13 @@ export async function runAgent(opts: {
           ? " Use read_document to inspect the document."
           : "\nCurrent document: " + JSON.stringify({ title: doc.title, revision: doc.revision, htmlLength: doc.html.length, cssLength: doc.css.length }) + ". Use find_document to locate passages and read_document for content."),
     },
-    ...store.activeHistory(id),
+    ...await store.activeHistory(id),
     { role: "user", content: opts.prompt },
   ];
   const system = messages[0].content,
     model = opts.model ?? defaultModel;
   const capacity = capacityFor(model, opts.capacity);
-  store.record(id, "user", opts.prompt);
+  await store.record(id, "user", opts.prompt);
   async function post(endpoint: string, body: unknown) {
     const response = await (opts.request ?? fetch)(
       "https://ollama.com/api/" + endpoint,
@@ -127,14 +127,14 @@ export async function runAgent(opts: {
     return response;
   }
   let answer = "";
-  function activity(text: string) {
+  async function activity(text: string) {
     emit({ type: "activity", text });
-    store.record(id, "activity", text);
+    await store.record(id, "activity", text);
   }
   try {
     rounds: while (true) {
       messages[0].content =
-        system + "\n" + usageLabel({ used: store.usage(id, model), capacity });
+        system + "\n" + usageLabel({ used: await store.usage(id, model), capacity });
       signal?.throwIfAborted();
       const response = await post("chat", {
         model,
@@ -168,7 +168,7 @@ export async function runAgent(opts: {
         if (m?.tool_calls) calls.push(...m.tool_calls);
       }
       if (!complete) throw new Error("Ollama stream ended early");
-      store.setUsage(id, model, used);
+      await store.setUsage(id, model, used);
       emit({ type: "usage", usage: { used, capacity } });
       if (!calls.length) break;
       assistant.tool_calls = calls;
@@ -179,15 +179,15 @@ export async function runAgent(opts: {
         signal?.throwIfAborted();
         if (name === "clear_context") {
           if (answer) {
-            store.record(id, "assistant", answer);
+            await store.record(id, "assistant", answer);
             answer = "";
           }
-          store.clearContext(id);
+          await store.clearContext(id);
           emit({ type: "activity", text: resetNotice });
           emit({ type: "usage", usage: { used: null, capacity } });
           break rounds;
         }
-        activity(
+        await activity(
           ({
             calculate: "Calculating",
             read_document: "Reading document",
@@ -206,9 +206,9 @@ export async function runAgent(opts: {
             throw Error("Choose field title, html or css");
           if (name === "calculate") result = calculate(a.expression);
           else if (name === "find_document")
-            result = findDocument(store.get(owner, id), field as "title" | "html" | "css", a);
+            result = findDocument(await store.get(owner, id), field as "title" | "html" | "css", a);
           else if (name === "read_document") {
-            const current = store.get(owner, id);
+            const current = await store.get(owner, id);
             const text = current[field as "title" | "html" | "css"];
             const start = a.start === undefined ? 0 : a.start;
             if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > text.length)
@@ -222,14 +222,14 @@ export async function runAgent(opts: {
             const { revision: rev, start, removed, added } = a;
             if (typeof rev !== "number" || !Number.isSafeInteger(rev))
               throw Error("Pass the revision from read_document or find_document");
-            const base = store.version(id, rev);
+            const base = await store.version(id, rev);
             const key = field as "title" | "html" | "css";
             const text = base[key];
             if (typeof start !== "number" || !Number.isSafeInteger(start) || start < 0 || start > text.length ||
                 typeof removed !== "string" || typeof added !== "string" || !text.startsWith(removed, start))
               throw Error("Diff does not match this revision. Read the range and retry.");
             const next = { ...base, [key]: text.slice(0, start) + added + text.slice(start + removed.length) };
-            const updated = store.save(owner, id, rev, next);
+            const updated = await store.save(owner, id, rev, next);
             emit({ type: "document", doc: updated });
             result = { revision: updated.revision };
           } else if (name === "web_search" || name === "web_fetch") {
@@ -240,7 +240,7 @@ export async function runAgent(opts: {
         } catch (e) {
           signal?.throwIfAborted();
           result = { error: (e as Error).message };
-          activity((e as Error).message);
+          await activity((e as Error).message);
         }
         messages.push({
           role: "tool",
@@ -250,7 +250,7 @@ export async function runAgent(opts: {
       }
     }
   } finally {
-    if (answer) store.record(id, "assistant", answer);
+    if (answer) await store.record(id, "assistant", answer);
   }
   emit({ type: "done" });
 }

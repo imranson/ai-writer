@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runAgent, defaultModel, type Event } from "../src/agent.ts";
 import { capacityFor, usedTokens, usageLabel } from "../src/context.ts";
-import { Store } from "../src/store.ts";
+import { testStore } from "./support/store.ts";
 
 test("usage distinguishes unknown counts and capacity from measured zero", () => {
   assert.equal(usedTokens(0, 0), 0);
@@ -22,13 +22,13 @@ test("usage distinguishes unknown counts and capacity from measured zero", () =>
   );
 });
 test("assistant reset ends the turn, preserves transcript and excludes all earlier chat from the next prompt", async (t) => {
-  const store = new Store();
+  const store = await testStore();
   t.after(() => store.db.close());
   const owner = "a",
-    { id } = store.create(owner),
-    other = store.create(owner);
-  store.record(id, "user", "previous topic");
-  store.record(other.id, "user", "separate conversation");
+    { id } = await store.create(owner),
+    other = await store.create(owner);
+  await store.record(id, "user", "previous topic");
+  await store.record(other.id, "user", "separate conversation");
   const events: Event[] = [];
   await runAgent({
     store,
@@ -53,9 +53,9 @@ test("assistant reset ends the turn, preserves transcript and excludes all earli
     [1032, null],
   );
   assert.equal(events.at(-1)?.type, "done");
-  assert.equal(store.activeHistory(id).length, 0);
-  assert.equal(store.history(id).at(-2)?.content, "Starting fresh.");
-  assert.equal(store.activeHistory(other.id).length, 1);
+  assert.equal((await store.activeHistory(id)).length, 0);
+  assert.equal((await store.history(id)).at(-2)?.content, "Starting fresh.");
+  assert.equal((await store.activeHistory(other.id)).length, 1);
   await runAgent({
     store,
     id,
@@ -79,5 +79,5 @@ test("assistant reset ends the turn, preserves transcript and excludes all earli
       });
     },
   });
-  assert.equal(store.usage(id, defaultModel), 81);
+  assert.equal(await store.usage(id, defaultModel), 81);
 });
